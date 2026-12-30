@@ -13,6 +13,7 @@
 // Env:
 //   TOOL_ROUTER_EMBED_URL / TOOL_ROUTER_EMBED_MODEL
 //   TOOL_ROUTER_LOG   (default ~/.cache/opencode/tool-router/tool-router.log)
+//   TOOL_ROUTER_DISABLE (kill switch for A/B)
 //
 // OpenCode v2.x V2 plugin API (Plugin.define + ctx.session.hook("context", ...)).
 
@@ -74,9 +75,27 @@ const CODE_EX = [
   "добавь функцию в код",
   "напиши тест для модуля",
   "объясни как работает этот код",
+  "напиши скрипт для анализа",
+  "посчитай статистику по логам",
+  "проверь логи и найди ошибку",
+  "сделай рефакторинг функции",
+  "добавь плагин в проект",
+  "обнови документацию",
+  "запусти команду и покажи вывод",
+  "настрой конфиг",
+  "прочитай файл и объясни",
+  "write a script to parse logs",
+  "fix the failing test",
+  "review this diff",
+  "why does the build fail",
+  "запиши файл notes.txt",
+  "создай файл с текстом",
+  "сохрани результат в файл",
+  "write the output to a file",
 ]
+// memory/MIND intent words; deliberately narrow so "запиши файл" etc. do not trigger
 const TRIGGERS =
-  /(памят|запомн|вспомн|напомн|запис|хендофф|handoff|mem_|memory record|remember|recall|трейт|привычк|инсайт|иде[юя]|veto|вето|digest|профил|наблюден|habit|trait|insight|candidate|\bmind\b)/i
+  /(памят|запомн|вспомн|напомн|хендофф|handoff|\bmem_|memory record|remember|recall|трейт|привычк|инсайт|иде[юя]|veto|вето|digest|профил|наблюден|\bhabit|\btrait|\binsight|\bcandidate\b|\bmind\b|найди\s+запис|запис[ьи]\s+(в|про)\b)/i
 
 const COMPACT_MCP = `<mcp_instructions>
   <server name="mem">
@@ -109,7 +128,12 @@ async function embed(inputs: string[]): Promise<number[][]> {
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const json: any = await res.json()
-    return json.data.map((d: any) => d.embedding as number[])
+    const data: any[] = Array.isArray(json?.data) ? json.data : []
+    if (data.length !== inputs.length) throw new Error(`embed count ${data.length} != ${inputs.length}`)
+    return data
+      .slice()
+      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+      .map((d: any) => d.embedding as number[])
   } finally {
     clearTimeout(timer)
   }
@@ -119,12 +143,13 @@ function cos(a: number[], b: number[]): number {
   let dot = 0
   let na = 0
   let nb = 0
-  for (let i = 0; i < a.length; i++) {
+  const n = Math.min(a.length, b.length)
+  for (let i = 0; i < n; i++) {
     dot += a[i] * b[i]
     na += a[i] * a[i]
     nb += b[i] * b[i]
   }
-  return dot / (Math.sqrt(na) * Math.sqrt(nb) || 1)
+  return na && nb ? dot / Math.sqrt(na * nb) : 0
 }
 
 let exPromise: Promise<{ mem: number[][]; code: number[][] }> | null = null
@@ -141,11 +166,24 @@ function examples() {
   return exPromise
 }
 
+// Keys whose values are maps of property/definition names -> schemas; those names must be kept
+// verbatim (a parameter literally named "description" is a property, not a schema keyword).
+const NAME_MAP_KEYS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"])
+
 function stripDesc(node: any): any {
   if (Array.isArray(node)) return node.map(stripDesc)
   if (node && typeof node === "object") {
     const out: any = {}
-    for (const [k, v] of Object.entries(node)) if (k !== "description") out[k] = stripDesc(v)
+    for (const [k, v] of Object.entries(node)) {
+      if (k === "description") continue
+      if (NAME_MAP_KEYS.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
+        const map: any = {}
+        for (const [name, schema] of Object.entries(v)) map[name] = stripDesc(schema)
+        out[k] = map
+        continue
+      }
+      out[k] = stripDesc(v)
+    }
     return out
   }
   return node
@@ -170,19 +208,29 @@ function liteTool(t: any): void {
   t.input = { type: "object", properties: newProps, ...(req.length ? { required: req } : {}) }
 }
 
-function lastUserText(messages: any): string {
-  if (!Array.isArray(messages)) return ""
-  for (let i = messages.length - 1; i >= 0; i--) {
+function userTexts(messages: any): string[] {
+  const out: string[] = []
+  if (!Array.isArray(messages)) return out
+  for (let i = messages.length - 1; i >= 0 && out.length < 2; i--) {
     const m = messages[i]
     if (!m || m.role !== "user") continue
     const c = m.content
-    if (typeof c === "string" && c.trim()) return c.trim()
-    if (Array.isArray(c)) {
+    if (typeof c === "string" && c.trim()) out.push(c.trim())
+    else if (Array.isArray(c)) {
       const parts = c.filter((p: any) => p?.type === "text" && p.text?.trim()).map((p: any) => p.text.trim())
-      if (parts.length) return parts.join("\n").trim()
+      if (parts.length) out.push(parts.join("\n").trim())
     }
   }
-  return ""
+  return out
+}
+
+// For short follow-ups ("да", "продолжай") use the previous user message as context too.
+function buildQuery(messages: any): string {
+  const texts = userTexts(messages)
+  if (!texts.length) return ""
+  const last = texts[0]
+  if (last.length < 12 && texts[1]) return `${texts[1].slice(0, 300)}\n${last}`
+  return last
 }
 
 let skipUntil = 0
@@ -192,21 +240,29 @@ export default Plugin.define({
   async setup(ctx) {
     log("plugin setup (re)loaded")
     await ctx.session.hook("context", async (event: any) => {
+      let mcpSaved = 0
       try {
-        if (Date.now() < skipUntil) return
+        if (process.env.TOOL_ROUTER_DISABLE) return
         const sys: any[] = event?.system ?? []
 
-        // 1) compact MCP guidance (always)
-        let mcpSaved = 0
+        // 1) compact MCP guidance (always, even while embeddings are cooling down). Only replace
+        // the exact mem + mind + second-opinion block this compact text describes, and only when
+        // it is actually shorter.
+        const mcpRe = /<mcp_instructions>[\s\S]*?<\/mcp_instructions>/
         for (const s of sys) {
           if (typeof s?.text !== "string") continue
-          const re = /<mcp_instructions>[\s\S]*?<\/mcp_instructions>/
-          const mm = re.exec(s.text)
-          if (mm) {
-            mcpSaved = mm[0].length - COMPACT_MCP.length
-            s.text = s.text.replace(mm[0], COMPACT_MCP)
-            break
+          const mm = mcpRe.exec(s.text)
+          if (!mm) continue
+          const block = mm[0]
+          const isKnown =
+            block.includes('<server name="mem">') &&
+            block.includes('<server name="mind">') &&
+            block.includes('<server name="second-opinion">')
+          if (isKnown && COMPACT_MCP.length < block.length) {
+            mcpSaved = block.length - COMPACT_MCP.length
+            s.text = s.text.replace(block, COMPACT_MCP)
           }
+          break
         }
 
         // 2) dormant schemas for mem_* / mind_* on clearly coding turns
@@ -216,7 +272,12 @@ export default Plugin.define({
         if (!mcpKeys.length) return
         const charsBefore = mcpKeys.reduce((n, k) => n + JSON.stringify(tools[k]).length, 0)
 
-        const query = lastUserText(event.messages)
+        if (Date.now() < skipUntil) {
+          log(`keep (cooldown) mcp=${mcpKeys.length} chars=${charsBefore} mcpSaved=${mcpSaved}`)
+          return
+        }
+
+        const query = buildQuery(event.messages)
         const triggered = TRIGGERS.test(query)
         if (!query || triggered || query.length < 8) {
           log(`keep (${!query ? "no-query" : triggered ? "trigger" : "short"}) mcp=${mcpKeys.length} chars=${charsBefore} mcpSaved=${mcpSaved}`)
@@ -232,7 +293,7 @@ export default Plugin.define({
           diff = sMem - sCode
         } catch (err) {
           skipUntil = Date.now() + FAIL_COOLDOWN_MS
-          log(`embed failed -> full schemas (cooldown 120s): ${err}`)
+          log(`keep (embed-failed) mcp=${mcpKeys.length} chars=${charsBefore} mcpSaved=${mcpSaved} err=${err}`)
           return
         }
 
@@ -247,7 +308,7 @@ export default Plugin.define({
         )
       } catch (err) {
         skipUntil = Date.now() + FAIL_COOLDOWN_MS
-        log(`hook failed (fail-open, cooldown 120s): ${err}`)
+        log(`keep (hook-failed) cooldown=120s mcpSaved=${mcpSaved} err=${err}`)
       }
     })
   },

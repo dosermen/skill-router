@@ -5,10 +5,10 @@
 // skills most similar to the latest user message; the remaining IDs stay as a one-line
 // list so the model can still load any skill by id.
 //
-// Ranking: embedding cosine against a local endpoint (default http://127.0.0.1:5041/v1/embeddings,
-// Qwen3-Embedding-0.6B over adb-forward). Catalog vectors are cached; query vector is cached
-// per text (the same user message repeats on every tool step of a turn). If the endpoint
-// fails, the plugin backs off from embeddings for FAIL_COOLDOWN_MS and ranks lexically with
+// Ranking: embedding cosine against an OpenAI-compatible endpoint (default local CPU server
+// http://127.0.0.1:5041/v1/embeddings, Qwen3-Embedding-0.6B). Catalog vectors are cached;
+// query vector is cached per text (the same user message repeats on every tool step of a turn).
+// If the endpoint fails, the plugin backs off from embeddings for FAIL_COOLDOWN_MS and ranks lexically with
 // BM25 over the skill ids/names/descriptions instead, so routing keeps working offline.
 // If BM25 finds no lexical overlap at all, the prompt is left untouched (fail-open).
 //
@@ -16,7 +16,7 @@
 //
 // Env overrides:
 //   SKILL_ROUTER_EMBED_URL / SKILL_ROUTER_EMBED_MODEL / SKILL_ROUTER_TOP_K
-//   SKILL_ROUTER_LOG / SKILL_ROUTER_CACHE
+//   SKILL_ROUTER_LOG / SKILL_ROUTER_CACHE / SKILL_ROUTER_DISABLE (kill switch for A/B)
 //
 // Rollback: delete this file (plugin watcher unloads it).
 import { Plugin } from "@opencode/plugin"
@@ -25,10 +25,12 @@ import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { request as httpRequest } from "node:http"
+import { request as httpsRequest } from "node:https"
 
 const EMBED_URL = process.env.SKILL_ROUTER_EMBED_URL || "http://127.0.0.1:5041/v1/embeddings"
 const EMBED_MODEL = process.env.SKILL_ROUTER_EMBED_MODEL || "Qwen3-Embedding-0.6B"
-const TOP_K = Math.max(1, Number(process.env.SKILL_ROUTER_TOP_K || 5))
+const parsedTopK = Number(process.env.SKILL_ROUTER_TOP_K || 5)
+const TOP_K = Number.isFinite(parsedTopK) && parsedTopK >= 1 ? Math.floor(parsedTopK) : 5
 const BASE = join(homedir(), ".cache", "opencode", "skill-router")
 const LOG = process.env.SKILL_ROUTER_LOG || join(BASE, "skill-router.log")
 const CACHE = process.env.SKILL_ROUTER_CACHE || join(BASE, "cache.json")
@@ -214,7 +216,8 @@ function postJson(url: string, body: unknown, timeoutMs: number): Promise<any> {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
     const payload = JSON.stringify(body)
-    const req = httpRequest(
+    const request = u.protocol === "https:" ? httpsRequest : httpRequest
+    const req = request(
       {
         hostname: u.hostname,
         port: Number(u.port) || (u.protocol === "https:" ? 443 : 80),
@@ -384,6 +387,7 @@ export default Plugin.define({
     note("plugin setup (re)loaded")
     const registration = await ctx.session.hook("context", async (event: any) => {
       try {
+        if (process.env.SKILL_ROUTER_DISABLE) return
         if (Date.now() < skipUntil) return
         const sys: any[] = event?.system ?? []
         let part: any

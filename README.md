@@ -18,7 +18,7 @@ The `<available_skills>` block of a fresh 20-skill setup is **8 264 chars** — 
 | «ставлю глобально» (live session, 21 skills) | research 0.56, skill-creator 0.55, writing-for-agents 0.53, find-skills 0.53, opencode 0.51 | 10 014 → 3 084 chars |
 
 - **Per step:** about **−5 200 chars ≈ −1 300 tokens** (est. chars/4) — **−63 %** of the block, **−25 %** of the whole system prompt (char counts are exact, from `skill-router.log`).
-- **Cost:** one embedding round-trip per new user message (~0.6–1 s on the phone endpoint used for testing; 0 ms on repeats inside the same turn, the query vector is cached by message text), plus a one-off catalog rebuild (~9–70 s) only when the skill set changes.
+- **Cost:** one embedding round-trip per new user message (~96 ms on a local CPU server; 0 ms on repeats inside the same turn, the query vector is cached by message text), plus a one-off catalog rebuild (~3 s) only when the skill set changes.
 - **Scaling:** before grows linearly (~400 chars per skill: 40 skills ≈ 16 K chars), after stays ~top-5 + one id line (~2.8 K chars at 40 skills).
 - **Routing quality:** the queries that need a skill put it first — benchmarking → `bench-compare`, web lookup → `web-search`, security review → `security-audit`.
 
@@ -79,14 +79,14 @@ Fail-open: if the block/messages cannot be parsed at all, the prompt is left exa
 
 ### Caching
 
-- **Catalog vectors** are cached in `~/.cache/opencode/skill-router/cache.json`, keyed by `sha256(model + docs)`. A changed skill set rebuilds the cache once (a 20-description batch takes ~9–70 s on a phone-class embedding server).
+- **Catalog vectors** are cached in `~/.cache/opencode/skill-router/cache.json`, keyed by `sha256(model + docs)`. A changed skill set rebuilds the cache once (a 20-description batch takes ~3 s on a local CPU embedding server).
 - **Query vectors** are cached in memory by message text (up to 64): within one turn the same user message is re-sent on every tool step, so only the first step pays the embedding latency.
 
 ## Requirements
 
 - OpenCode v2.x (tested on 2.4.3, V2 plugin API: `Plugin.define` + `ctx.session.hook("context", ...)`).
-- Any OpenAI-compatible embeddings endpoint. Tested with a llama.cpp `llama-server` running `Qwen3-Embedding-0.6B` (1024-d) at `http://127.0.0.1:5041/v1/embeddings` (local CPU server, ~96 ms/query; a phone over `adb forward` also works, ~550-850 ms).
-- No other dependencies: the plugin uses only `node:fs`, `node:crypto`, `node:http`, `node:os`, `node:path`.
+- Any HTTP(S) OpenAI-compatible embeddings endpoint. Tested with a llama.cpp `llama-server` running `Qwen3-Embedding-0.6B` (1024-d) at `http://127.0.0.1:5041/v1/embeddings` (local CPU server, ~96 ms/query).
+- No other dependencies: the plugin uses only `node:fs`, `node:crypto`, `node:http`, `node:https`, `node:os`, `node:path`.
 
 ## Install
 
@@ -107,12 +107,13 @@ OpenCode discovers `.ts` files there automatically. A background CLI service (`o
 | `SKILL_ROUTER_TOP_K` | `5` | Number of skills that keep their full description |
 | `SKILL_ROUTER_LOG` | `~/.cache/opencode/skill-router/skill-router.log` | Diagnostics log (one line per rewritten step) |
 | `SKILL_ROUTER_CACHE` | `~/.cache/opencode/skill-router/cache.json` | Catalog vector cache |
+| `SKILL_ROUTER_DISABLE` | unset | Set to any non-empty value to disable the hook in this process (for A/B runs) |
 
 Timeouts are constants in the file: query `12 s`, catalog `240 s`, failure cooldown `120 s`.
 
 ## Limits
 
-- The endpoint should be fast: a new user message costs one embedding round-trip before the first model call (measured ~0.6–1 s against Qwen3-Embedding-0.6B on a phone; a local GPU/CPU server is faster).
+- The endpoint should be fast: a new user message costs one embedding round-trip before the first model call (measured ~96 ms against Qwen3-Embedding-0.6B on a local CPU server; a GPU server or a cached repeat is faster).
 - Routing is semantic, not lexical: a skill whose description does not match the wording of the request may drop out of the top-K; it is still listed by id, so the model can load it when it knows the id.
 - The BM25 fallback only sees the description text and a fixed RU→EN dictionary; Russian paraphrases outside that dictionary fall back to id-only. See the evaluation section.
 - The plugin matches the block by its English phrasing and the `<available_skills>`/`<skill>` XML shape of OpenCode 2.4.3. If OpenCode changes that rendering, the hook fails open (no rewrite) and the log line is the signal to update the parser.
@@ -123,11 +124,32 @@ Timeouts are constants in the file: query `12 s`, catalog `240 s`, failure coold
 
 - On clearly coding/ops turns it switches `mem_*` / `mind_*` tool schemas to a "dormant" (lite) form: name + one-line purpose + required/enum params only (descriptions and optional tuning params dropped). Every tool stays callable; extra args still pass validation.
 - On memory/MIND-ish queries (keyword trigger or embedding signal), short/ambiguous queries and embedding failures it keeps the full schemas (fail-open, 120 s cooldown).
-- Always compacts the `<mcp_instructions>` block (1358 -> 893 chars).
+- Always compacts the `<mcp_instructions>` block for the mem + mind + second-opinion servers when present (1358 -> 893 chars), even while embeddings are cooling down.
 
 Measured (live standalone run): `-4212` chars of tool schemas + `-465` chars of MCP guidance = `-4677` chars (~1.2k tokens) per coding step, with zero lost tools.
 
-Install it next to `skill-router.ts` (`~/.config/opencode/plugins/tool-router.ts`). It needs the same embeddings endpoint. Env: `TOOL_ROUTER_EMBED_URL`, `TOOL_ROUTER_EMBED_MODEL`, `TOOL_ROUTER_LOG` (default `~/.cache/opencode/tool-router/tool-router.log`). Rollback: delete the file.
+Install it next to `skill-router.ts` (`~/.config/opencode/plugins/tool-router.ts`). It needs the same embeddings endpoint. Env: `TOOL_ROUTER_EMBED_URL`, `TOOL_ROUTER_EMBED_MODEL`, `TOOL_ROUTER_LOG` (default `~/.cache/opencode/tool-router/tool-router.log`), `TOOL_ROUTER_DISABLE` (kill switch for A/B). Rollback: delete the file.
+
+## Measuring gains (stats.ts and live A/B)
+
+`stats.ts` aggregates the two plugin logs into a savings summary:
+
+```bash
+bun run stats.ts [--since YYYY-MM-DD] [--json]
+```
+
+It sums the saved characters per step (skill block `A->B`, dormant tool schemas, MCP guidance) and prints estimated tokens as `chars / 4` (a rough proxy, not provider billing). Logs include local test runs, so treat absolute totals as diagnostics; check `--since` for a clean window.
+
+Live A/B on the same task (standalone, `opencode-bridge/deepseek-v4.1-flash-free`, 3 steps, identical prompt):
+
+| metric | plugins OFF | plugins ON | delta |
+| --- | --- | --- | --- |
+| step 1 input tokens | 9639 | 6917 | **-2722 (-28.2%)** |
+| session input tokens | 10377 | 7347 | -3030 |
+| session cache-read tokens | 26880 | 21760 | -5120 |
+| output tokens | 289 | 333 | +44 (noise) |
+
+Kill switches for A/B runs: `SKILL_ROUTER_DISABLE=1` and `TOOL_ROUTER_DISABLE=1` disable the respective hooks for that process.
 
 ## Rollback
 

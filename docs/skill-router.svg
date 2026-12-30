@@ -26,9 +26,9 @@
 
     <rect x="290" y="105" width="235" height="132" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
     <text x="306" y="133" font-size="15" font-weight="700" fill="#0f172a">2 · Embed the query</text>
-    <text x="306" y="158" font-size="13" fill="#475569">POST 127.0.0.1:5031</text>
+    <text x="306" y="158" font-size="13" fill="#475569">POST 127.0.0.1:5041</text>
     <text x="306" y="180" font-size="13" fill="#475569">/v1/embeddings · Qwen3-Embedding-0.6B</text>
-    <text x="306" y="202" font-size="13" fill="#475569">1024-d vector · ~0.8 s</text>
+    <text x="306" y="202" font-size="13" fill="#475569">1024-d vector · ~0.1 s</text>
     <text x="306" y="224" font-size="13" fill="#475569">cached per message text</text>
 
     <line x1="525" y1="171" x2="564" y2="171" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
@@ -38,7 +38,7 @@
     <text x="586" y="158" font-size="13" fill="#475569">20–21 cached skill vectors</text>
     <text x="586" y="180" font-size="13" fill="#475569">cache.json — rebuilt only</text>
     <text x="586" y="202" font-size="13" fill="#475569">when the skill set changes</text>
-    <text x="586" y="224" font-size="13" fill="#475569">(one-off, ~9–70 s)</text>
+    <text x="586" y="224" font-size="13" fill="#475569">(one-off, ~3 s)</text>
 
     <line x1="835" y1="171" x2="884" y2="171" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
 
