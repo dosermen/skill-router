@@ -2,13 +2,15 @@
 //
 // On every "context" hook (agent loop model request) the <available_skills> block in the
 // assembled system prompt is rewritten to keep the full description only for the TOP_K
-// skills most similar (embedding cosine) to the latest user message; the remaining IDs
-// stay as a one-line list so the model can still load any skill by id.
+// skills most similar to the latest user message; the remaining IDs stay as a one-line
+// list so the model can still load any skill by id.
 //
-// Embeddings: local endpoint (default http://127.0.0.1:5031/v1/embeddings, Qwen3-Embedding-0.6B
-// over adb-forward). Catalog vectors are cached; query vector is cached per text (the same
-// user message repeats on every tool step of a turn). If the endpoint fails, the plugin
-// backs off for FAIL_COOLDOWN_MS and leaves the original prompt untouched (fail-open).
+// Ranking: embedding cosine against a local endpoint (default http://127.0.0.1:5031/v1/embeddings,
+// Qwen3-Embedding-0.6B over adb-forward). Catalog vectors are cached; query vector is cached
+// per text (the same user message repeats on every tool step of a turn). If the endpoint
+// fails, the plugin backs off from embeddings for FAIL_COOLDOWN_MS and ranks lexically with
+// BM25 over the skill ids/names/descriptions instead, so routing keeps working offline.
+// If BM25 finds no lexical overlap at all, the prompt is left untouched (fail-open).
 //
 // Nothing is written outside the cache/log dir below.
 //
@@ -33,11 +35,171 @@ const CACHE = process.env.SKILL_ROUTER_CACHE || join(BASE, "cache.json")
 const QUERY_TIMEOUT_MS = 12000
 const CATALOG_TIMEOUT_MS = 240000
 const FAIL_COOLDOWN_MS = 120000
+const BM25_K1 = 1.5
+const BM25_B = 0.75
 
 const BLOCK_RE = /Skills provide specialized instructions and workflows for specific tasks\.[\s\S]*?<\/available_skills>/
 const SKILL_RE = /<skill>\s*<id>([^<]+)<\/id>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>\s*<\/skill>/g
 
-type SkillEntry = { id: string; name: string; desc: string }
+export type SkillEntry = { id: string; name: string; desc: string }
+export type RankedSkill = { s: SkillEntry; score: number }
+
+// common Russian inflectional endings, longest first; stems shorter than 3 chars are kept
+const RU_ENDINGS = [
+  "иями", "ями", "ами", "ого", "его", "ому", "ему", "ыми", "ими",
+  "ать", "ять", "ить", "еть", "уть", "ють",
+  "ов", "ев", "ей", "ах", "ях", "ом", "ем", "ой", "ый", "ий",
+  "ая", "яя", "ое", "ее", "ые", "ие", "ую", "юю",
+  "а", "я", "о", "е", "ы", "и", "у", "ю", "ь",
+]
+
+function stem(tok: string): string {
+  if (/^[a-z0-9]+$/.test(tok)) {
+    return tok.length > 3 && tok.endsWith("s") && !tok.endsWith("ss") ? tok.slice(0, -1) : tok
+  }
+  for (const e of RU_ENDINGS) {
+    if (tok.endsWith(e) && tok.length - e.length >= 3) return tok.slice(0, -e.length)
+  }
+  return tok
+}
+
+export function tokenize(text: string): string[] {
+  const out: string[] = []
+  const push = (raw: string): void => {
+    const low = raw.toLowerCase()
+    if (low.length < 2 && !/^[a-z0-9]$/.test(low)) return
+    const t = stem(low)
+    if (t.length >= 2 || /^[a-z0-9]$/.test(t)) out.push(t)
+  }
+  for (const rawTok of text.split(/[^\p{L}\p{N}]+/u)) {
+    if (!rawTok) continue
+    // camelCase/PascalCase identifiers: VkGraphicsPipelineCreateInfo -> vk, graphics, pipeline, create, info
+    for (const part of rawTok.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(" ")) push(part)
+  }
+  return out
+}
+
+// Query expansion for the BM25 fallback: skill descriptions are mostly English while user
+// messages are often Russian. Keys are stem() outputs; values are English terms added to the query.
+const EXPANSION_WEIGHT = 0.8
+const RECALL_EXPANSIONS: Record<string, string> = {
+  провер: "check review",
+  безопасност: "security",
+  уязвимост: "vulnerability",
+  аудит: "audit security",
+  скилл: "skill",
+  создай: "create",
+  созд: "create",
+  создан: "create",
+  напиш: "write",
+  напис: "write",
+  найд: "find",
+  найт: "find",
+  поищ: "search find",
+  поиск: "search find",
+  ищи: "search find",
+  интернет: "web internet",
+  веб: "web",
+  свеж: "fresh",
+  новост: "news",
+  видеокарт: "gpu",
+  страниц: "page html",
+  ссылк: "link reference",
+  цитат: "citation",
+  источник: "source",
+  первоисточник: "source",
+  исследован: "research",
+  исследов: "research",
+  обзор: "review overview",
+  разведай: "research",
+  лог: "log",
+  ошибк: "error",
+  ошибок: "error",
+  проанализируй: "analyze",
+  проанализиров: "analyze",
+  анализ: "analyze",
+  разбер: "analyze review",
+  разберис: "analyze review",
+  паттерн: "pattern",
+  приложени: "application",
+  сервис: "service",
+  больш: "long",
+  длинн: "long",
+  прогон: "run",
+  бенч: "benchmark",
+  бенчмарк: "benchmark",
+  сравн: "compare",
+  дельт: "delta",
+  регресси: "regression",
+  регресс: "regression",
+  метрик: "metric",
+  шум: "noise",
+  баг: "bug",
+  падает: "fail crash",
+  падают: "fail crash",
+  падени: "fail crash",
+  исключени: "exception error",
+  причин: "root cause",
+  диагностик: "diagnose",
+  продиагностируй: "diagnose",
+  медленн: "slow",
+  тест: "test",
+  рефактор: "refactor",
+  отрефактор: "refactor",
+  указател: "pointer",
+  сыр: "raw",
+  обработк: "handling",
+  современн: "modern",
+  идиом: "idiom",
+  замен: "replace",
+  плагин: "plugin",
+  хук: "hook",
+  скрипт: "script",
+  пайплайн: "pipeline",
+  зарепорт: "report bug",
+  репорт: "report bug",
+  шаг: "step",
+  воспроизведени: "reproduce",
+  код: "code",
+  описан: "description",
+  описани: "description",
+  триггер: "trigger",
+  триаж: "triage",
+  открыт: "open",
+  открытых: "open",
+  назнач: "assign",
+  приоритет: "priority",
+  сигнатур: "signature structure command",
+  синхронизаци: "synchronization sync",
+  валидност: "valid usage",
+  использовани: "usage",
+  трекер: "tracker",
+  задач: "task issue",
+  тикет: "ticket issue",
+  обсуждени: "discussion",
+  критери: "criteria",
+  приёмк: "acceptance",
+  план: "plan",
+  документаци: "documentation docs",
+  оформ: "write format",
+  агент: "agent",
+  релиз: "release",
+  завед: "create file",
+  сделай: "create make",
+}
+
+export function expandQuery(tokens: string[]): Map<string, number> {
+  const weighted = new Map<string, number>()
+  for (const t of tokens) weighted.set(t, 1)
+  for (const t of tokens) {
+    const ex = RECALL_EXPANSIONS[t]
+    if (!ex) continue
+    for (const e of tokenize(ex)) {
+      if (!weighted.has(e)) weighted.set(e, EXPANSION_WEIGHT)
+    }
+  }
+  return weighted
+}
 
 function note(msg: string): void {
   try {
@@ -94,7 +256,7 @@ async function embed(inputs: string[], timeoutMs = QUERY_TIMEOUT_MS): Promise<nu
     .map((d) => d.embedding as number[])
 }
 
-function cosine(a: number[], b: number[]): number {
+export function cosine(a: number[], b: number[]): number {
   let dot = 0
   let na = 0
   let nb = 0
@@ -107,8 +269,35 @@ function cosine(a: number[], b: number[]): number {
   return na && nb ? dot / Math.sqrt(na * nb) : 0
 }
 
-function docText(s: SkillEntry): string {
+export function docText(s: SkillEntry): string {
   return `${s.id}\n${s.name}\n${s.desc}`
+}
+
+// Lexical BM25 ranking over id/name/description; used when embeddings are unavailable.
+export function bm25Rank(skills: SkillEntry[], query: string): RankedSkill[] {
+  const N = skills.length
+  const docs = skills.map((s) => tokenize(docText(s)))
+  const avgdl = docs.reduce((a, d) => a + d.length, 0) / Math.max(N, 1) || 1
+  const df = new Map<string, number>()
+  const tfs = docs.map((d) => {
+    const m = new Map<string, number>()
+    for (const t of d) m.set(t, (m.get(t) ?? 0) + 1)
+    for (const t of m.keys()) df.set(t, (df.get(t) ?? 0) + 1)
+    return m
+  })
+  const q = Array.from(expandQuery(Array.from(new Set(tokenize(query))).slice(0, 200)).entries())
+  return skills.map((s, i) => {
+    let score = 0
+    const tfm = tfs[i]
+    for (const [t, w] of q) {
+      const tf = tfm.get(t)
+      if (!tf) continue
+      const n = df.get(t) ?? 0
+      const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5))
+      score += w * idf * ((tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * (docs[i].length / avgdl))))
+    }
+    return { s, score }
+  })
 }
 
 function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
@@ -166,6 +355,28 @@ function lastUserText(messages: any): string {
 }
 
 let skipUntil = 0
+let embedDownUntil = 0
+
+async function rankSkills(skills: SkillEntry[], query: string): Promise<{ ranked: RankedSkill[]; mode: string } | null> {
+  if (Date.now() >= embedDownUntil) {
+    try {
+      const qvec = await queryVector(query)
+      const vecs = await loadVectors(skills)
+      const ranked = skills.map((s, i) => ({ s, score: cosine(qvec, vecs[i] ?? []) }))
+      ranked.sort((a, b) => b.score - a.score)
+      return { ranked, mode: "embedding" }
+    } catch (err) {
+      embedDownUntil = Date.now() + FAIL_COOLDOWN_MS
+      note(`embed failed -> BM25 fallback (cooldown ${Math.round(FAIL_COOLDOWN_MS / 1000)}s): ${err}`)
+    }
+  }
+  const ranked = bm25Rank(skills, query).sort((a, b) => b.score - a.score)
+  if (!ranked.length || ranked[0].score <= 0) {
+    note("bm25 fallback: no lexical match, prompt left untouched")
+    return null
+  }
+  return { ranked, mode: "bm25" }
+}
 
 export default Plugin.define({
   id: "skill-router",
@@ -198,11 +409,9 @@ export default Plugin.define({
 
         const query = lastUserText(event.messages)
         if (!query) return
-        const qvec = await queryVector(query)
-        const vecs = await loadVectors(skills)
-
-        const scored = skills.map((s, i) => ({ s, score: cosine(qvec, vecs[i] ?? []) }))
-        scored.sort((a, b) => b.score - a.score)
+        const result = await rankSkills(skills, query)
+        if (!result) return
+        const scored = result.ranked
         const top = scored.slice(0, TOP_K)
         const rest = scored.slice(TOP_K)
 
@@ -220,7 +429,7 @@ export default Plugin.define({
 
         part.text = part.text.replace(block, newBlock)
         note(
-          `query="${query.replace(/\s+/g, " ").slice(0, 90)}" top=${top.map((t) => `${t.s.id}:${t.score.toFixed(2)}`).join(",")} block ${block.length}->${newBlock.length} chars`,
+          `mode=${result.mode} query="${query.replace(/\s+/g, " ").slice(0, 90)}" top=${top.map((t) => `${t.s.id}:${t.score.toFixed(2)}`).join(",")} block ${block.length}->${newBlock.length} chars`,
         )
       } catch (err) {
         skipUntil = Date.now() + FAIL_COOLDOWN_MS

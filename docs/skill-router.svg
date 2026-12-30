@@ -91,6 +91,6 @@
 
   <!-- Footer -->
   <g font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" fill="#64748b">
-    <text x="40" y="766">Fail-open: endpoint down or parse error → prompt untouched, 120 s cooldown · only the outgoing request changes, history/config stay intact</text>
+    <text x="40" y="766">Endpoint down → BM25 lexical fallback (+RU→EN query expansion), embeddings paused 120 s · parse error → prompt untouched · history/config unchanged</text>
   </g>
 </svg>

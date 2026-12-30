@@ -32,6 +32,30 @@ What the rewrite looks like for the first row:
 Other available skills (id only - load by id with the skill tool if relevant): defuddle, diagnosing-bugs, find-skills, gh-cli, github-triage, log-analysis, modern-cpp, powershell-windows, report, research, vulkan-encyclopedia, web-search, writing-changelogs, writing-for-agents, writing-issues
 ```
 
+## Evaluation (recall@K)
+
+`eval/recall.ts` (Bun) measures how often a query's expected skill lands in the top-K, comparing embedding cosine, the BM25 fallback and a reciprocal-rank-fusion hybrid of the two. The catalog is the real 20-skill `<available_skills>` block dumped from a system prompt. Two query sets are included:
+
+- `eval/queries.json` — 52 queries used while developing the fallback dictionary.
+- `eval/queries-heldout.json` — 50 independently written queries, not used for tuning.
+
+| Mode | Dev R@1 / R@3 / R@5 / MRR | Held-out R@1 / R@3 / R@5 / MRR |
+| --- | --- | --- |
+| embedding | 90.4 % / 98.1 % / 98.1 % / 0.933 | 74.0 % / 92.0 % / 96.0 % / 0.835 |
+| bm25 (fallback) | 96.2 % / 100.0 % / 100.0 % / 0.978 | 70.0 % / 88.0 % / 96.0 % / 0.802 |
+| hybrid (RRF) | 94.2 % / 98.1 % / 100.0 % / 0.966 | 80.0 % / 94.0 % / 94.0 % / 0.867 |
+
+- BM25 numbers on the dev set are optimistic: the expansion dictionary was extended after looking at its misses there. On the held-out set BM25 matches embedding's R@5 (96 %) but is weaker on R@1 (70 % vs 74 %) — good enough as a fallback, not as the primary router.
+- All three modes miss Russian paraphrases of `diagnosing-bugs` in the held-out set («почини падающий тест», «отладить падение в продакшене»): the descriptions are English and those verbs are not in the dictionary. That is why embedding stays the primary path.
+- The RRF hybrid did not beat embedding on its own on these sets; the plugin keeps a hard switch (embedding when available, BM25 otherwise).
+- Both sets are small and hand-written, so use these numbers as regression checks rather than a benchmark.
+
+```bash
+bun run eval/recall.ts <skills-block.txt> [eval/queries.json | eval/queries-heldout.json]
+```
+
+The input is any text containing the `<available_skills>…</available_skills>` block. Embedding vectors are cached in `eval/.embed-cache.json` (gitignored).
+
 ## How it works
 
 OpenCode V2 plugins can register `ctx.session.hook("context", event)`, which runs before every agent-loop model request with the assembled `event.system` parts and `event.messages`.
@@ -46,7 +70,12 @@ OpenCode V2 plugins can register `ctx.session.hook("context", event)`, which run
 
 4. The rewritten text is substituted into `event.system` for this request only; persisted history and configuration are untouched.
 
-Fail-open: if the endpoint is down, slow, or the block/messages cannot be parsed, the prompt is left exactly as it was. After a failure the router backs off for `FAIL_COOLDOWN_MS` (120 s) so a dead endpoint cannot add a timeout to every step.
+Lexical fallback: if the embedding endpoint is down, slow, or returns an error, the hook does **not** fall back to the full block. It logs the failure, skips embeddings for `FAIL_COOLDOWN_MS` (120 s) so a dead endpoint cannot add a timeout to every step, and ranks the same skills with BM25 (`k1=1.5`, `b=0.75`) over id, name and description:
+
+- Unicode tokenization (Cyrillic + Latin), camelCase/PascalCase splitting (`VkGraphicsPipelineCreateInfo` → `vk`, `graphics`, `pipeline`, `create`, `info`), light stemming (`logs` → `log`, `ошибки` → `ошибк`) and a small Russian→English query-expansion dictionary (~90 stems: `безопасность` → `security`, `логи` → `log`, `скилл` → `skill`, …) because skill descriptions are mostly English while user messages are often Russian.
+- If no query term matches any description, the prompt is left untouched (no arbitrary rewrite).
+
+Fail-open: if the block/messages cannot be parsed at all, the prompt is left exactly as it was. After an unexpected hook error the hook pauses for `FAIL_COOLDOWN_MS`.
 
 ### Caching
 
@@ -85,6 +114,7 @@ Timeouts are constants in the file: query `12 s`, catalog `240 s`, failure coold
 
 - The endpoint should be fast: a new user message costs one embedding round-trip before the first model call (measured ~0.6–1 s against Qwen3-Embedding-0.6B on a phone; a local GPU/CPU server is faster).
 - Routing is semantic, not lexical: a skill whose description does not match the wording of the request may drop out of the top-K; it is still listed by id, so the model can load it when it knows the id.
+- The BM25 fallback only sees the description text and a fixed RU→EN dictionary; Russian paraphrases outside that dictionary fall back to id-only. See the evaluation section.
 - The plugin matches the block by its English phrasing and the `<available_skills>`/`<skill>` XML shape of OpenCode 2.4.3. If OpenCode changes that rendering, the hook fails open (no rewrite) and the log line is the signal to update the parser.
 
 ## Rollback
