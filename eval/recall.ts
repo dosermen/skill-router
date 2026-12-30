@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url"
 import { bm25Rank, cosine, docText, type SkillEntry } from "../skill-router.ts"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const EMBED_URL = process.env.SKILL_ROUTER_EMBED_URL || "http://127.0.0.1:5031/v1/embeddings"
+const EMBED_URL = process.env.SKILL_ROUTER_EMBED_URL || "http://127.0.0.1:5041/v1/embeddings"
 const EMBED_MODEL = process.env.SKILL_ROUTER_EMBED_MODEL || "Qwen3-Embedding-0.6B"
 const CACHE = join(HERE, ".embed-cache.json")
 

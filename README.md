@@ -85,7 +85,7 @@ Fail-open: if the block/messages cannot be parsed at all, the prompt is left exa
 ## Requirements
 
 - OpenCode v2.x (tested on 2.4.3, V2 plugin API: `Plugin.define` + `ctx.session.hook("context", ...)`).
-- Any OpenAI-compatible embeddings endpoint. Tested with a llama.cpp `llama-server` running `Qwen3-Embedding-0.6B` (1024-d) at `http://127.0.0.1:5031/v1/embeddings` (reached over `adb forward` from a phone).
+- Any OpenAI-compatible embeddings endpoint. Tested with a llama.cpp `llama-server` running `Qwen3-Embedding-0.6B` (1024-d) at `http://127.0.0.1:5041/v1/embeddings` (local CPU server, ~96 ms/query; a phone over `adb forward` also works, ~550-850 ms).
 - No other dependencies: the plugin uses only `node:fs`, `node:crypto`, `node:http`, `node:os`, `node:path`.
 
 ## Install
@@ -102,7 +102,7 @@ OpenCode discovers `.ts` files there automatically. A background CLI service (`o
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SKILL_ROUTER_EMBED_URL` | `http://127.0.0.1:5031/v1/embeddings` | OpenAI-compatible embeddings endpoint (HTTP) |
+| `SKILL_ROUTER_EMBED_URL` | `http://127.0.0.1:5041/v1/embeddings` | OpenAI-compatible embeddings endpoint (HTTP) |
 | `SKILL_ROUTER_EMBED_MODEL` | `Qwen3-Embedding-0.6B` | Model name sent in the request body |
 | `SKILL_ROUTER_TOP_K` | `5` | Number of skills that keep their full description |
 | `SKILL_ROUTER_LOG` | `~/.cache/opencode/skill-router/skill-router.log` | Diagnostics log (one line per rewritten step) |
@@ -116,6 +116,18 @@ Timeouts are constants in the file: query `12 s`, catalog `240 s`, failure coold
 - Routing is semantic, not lexical: a skill whose description does not match the wording of the request may drop out of the top-K; it is still listed by id, so the model can load it when it knows the id.
 - The BM25 fallback only sees the description text and a fixed RU→EN dictionary; Russian paraphrases outside that dictionary fall back to id-only. See the evaluation section.
 - The plugin matches the block by its English phrasing and the `<available_skills>`/`<skill>` XML shape of OpenCode 2.4.3. If OpenCode changes that rendering, the hook fails open (no rewrite) and the log line is the signal to update the parser.
+
+## Companion plugin: tool-router.ts
+
+`tool-router.ts` is a second, independent OpenCode plugin for the same idea applied to MCP tool schemas.
+
+- On clearly coding/ops turns it switches `mem_*` / `mind_*` tool schemas to a "dormant" (lite) form: name + one-line purpose + required/enum params only (descriptions and optional tuning params dropped). Every tool stays callable; extra args still pass validation.
+- On memory/MIND-ish queries (keyword trigger or embedding signal), short/ambiguous queries and embedding failures it keeps the full schemas (fail-open, 120 s cooldown).
+- Always compacts the `<mcp_instructions>` block (1358 -> 893 chars).
+
+Measured (live standalone run): `-4212` chars of tool schemas + `-465` chars of MCP guidance = `-4677` chars (~1.2k tokens) per coding step, with zero lost tools.
+
+Install it next to `skill-router.ts` (`~/.config/opencode/plugins/tool-router.ts`). It needs the same embeddings endpoint. Env: `TOOL_ROUTER_EMBED_URL`, `TOOL_ROUTER_EMBED_MODEL`, `TOOL_ROUTER_LOG` (default `~/.cache/opencode/tool-router/tool-router.log`). Rollback: delete the file.
 
 ## Rollback
 

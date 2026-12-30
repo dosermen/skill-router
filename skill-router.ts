@@ -5,7 +5,7 @@
 // skills most similar to the latest user message; the remaining IDs stay as a one-line
 // list so the model can still load any skill by id.
 //
-// Ranking: embedding cosine against a local endpoint (default http://127.0.0.1:5031/v1/embeddings,
+// Ranking: embedding cosine against a local endpoint (default http://127.0.0.1:5041/v1/embeddings,
 // Qwen3-Embedding-0.6B over adb-forward). Catalog vectors are cached; query vector is cached
 // per text (the same user message repeats on every tool step of a turn). If the endpoint
 // fails, the plugin backs off from embeddings for FAIL_COOLDOWN_MS and ranks lexically with
@@ -26,7 +26,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { request as httpRequest } from "node:http"
 
-const EMBED_URL = process.env.SKILL_ROUTER_EMBED_URL || "http://127.0.0.1:5031/v1/embeddings"
+const EMBED_URL = process.env.SKILL_ROUTER_EMBED_URL || "http://127.0.0.1:5041/v1/embeddings"
 const EMBED_MODEL = process.env.SKILL_ROUTER_EMBED_MODEL || "Qwen3-Embedding-0.6B"
 const TOP_K = Math.max(1, Number(process.env.SKILL_ROUTER_TOP_K || 5))
 const BASE = join(homedir(), ".cache", "opencode", "skill-router")
