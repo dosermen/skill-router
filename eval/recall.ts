@@ -88,9 +88,18 @@ try {
 } catch {
   /* ignore broken cache */
 }
+function validVector(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length > 0 && value.every((x) => typeof x === "number" && Number.isFinite(x))
+}
+
 if (cache.key !== key || !cache.vecs || typeof cache.vecs !== "object") cache = { key, vecs: {} }
-const missingDocs = docs.filter((d) => !cache.vecs["doc:" + d])
-const missingQueries = queries.map((x) => x.q).filter((q) => !cache.vecs["q:" + q])
+for (const [cacheKey, vector] of Object.entries(cache.vecs)) {
+  if (!validVector(vector)) delete cache.vecs[cacheKey]
+}
+const cacheDimensions = new Set(Object.values(cache.vecs).filter(validVector).map((vector) => vector.length))
+if (cacheDimensions.size > 1) cache = { key: "", vecs: {} }
+const missingDocs = docs.filter((d) => !validVector(cache.vecs["doc:" + d]))
+const missingQueries = queries.map((x) => x.q).filter((q) => !validVector(cache.vecs["q:" + q]))
 if (missingDocs.length) {
   const chunk = missingDocs.slice(0, 32)
   const vecs = await embed(chunk)

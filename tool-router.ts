@@ -145,7 +145,8 @@ async function embed(inputs: string[]): Promise<number[][]> {
   }
 }
 
-function cos(a: number[], b: number[]): number {
+export function cos(a: number[], b: number[]): number {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || !a.length) return 0
   let dot = 0
   let na = 0
   let nb = 0
@@ -198,12 +199,12 @@ function stripDesc(node: any): any {
 
 // Dormant ("lite") schema: tool stays callable, keeps required params + enum
 // params; drops verbose descriptions and optional tuning params.
-function liteTool(t: any): void {
+export function liteTool(t: any): void {
   if (!t || typeof t !== "object") return
   const inp = t.input
   if (!inp || inp.type !== "object") return
-  const req: string[] = inp.required ?? []
   const props = inp.properties ?? {}
+  const req: string[] = (Array.isArray(inp.required) ? inp.required : []).filter((name) => typeof name === "string" && !!props[name])
   const keep = new Set<string>(req)
   for (const [name, p] of Object.entries<any>(props)) {
     if (p && typeof p === "object" && "enum" in p) keep.add(name)
@@ -295,6 +296,9 @@ export default Plugin.define({
         try {
           const { mem, code } = await examples()
           const [qv] = await embed([query])
+          if (!qv || [...mem, ...code].some((v) => v.length !== qv.length)) {
+            throw new Error("embedding dimensions differ")
+          }
           const sMem = Math.max(...mem.map((v) => cos(qv, v)))
           const sCode = Math.max(...code.map((v) => cos(qv, v)))
           diff = sMem - sCode

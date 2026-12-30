@@ -270,10 +270,11 @@ async function embed(inputs: string[], timeoutMs = QUERY_TIMEOUT_MS): Promise<nu
 }
 
 export function cosine(a: number[], b: number[]): number {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || !a.length) return 0
   let dot = 0
   let na = 0
   let nb = 0
-  const n = Math.min(a.length, b.length)
+  const n = a.length
   for (let i = 0; i < n; i++) {
     if (!Number.isFinite(a[i]) || !Number.isFinite(b[i])) return 0
     dot += a[i] * b[i]
@@ -328,6 +329,7 @@ function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
         && v.length > 0
         && v.every((x) => typeof x === "number" && Number.isFinite(x)),
       )
+      && cached.vecs.every((v) => v.length === cached.vecs[0].length)
     ) {
       return Promise.resolve(cached.vecs as number[][])
     }
@@ -380,12 +382,14 @@ function lastUserText(messages: any): string {
 let skipUntil = 0
 let embedDownUntil = 0
 let knownCatalog: SkillEntry[] | null = null
+let knownCatalogIds = ""
 
 async function rankSkills(skills: SkillEntry[], query: string): Promise<{ ranked: RankedSkill[]; mode: string } | null> {
   if (Date.now() >= embedDownUntil) {
     try {
       const qvec = await queryVector(query)
       const vecs = await loadVectors(skills)
+      if (vecs.some((v) => v.length !== qvec.length)) throw new Error("embedding dimensions differ")
       const ranked = skills.map((s, i) => ({ s, score: cosine(qvec, vecs[i] ?? []) }))
       ranked.sort((a, b) => b.score - a.score)
       return { ranked, mode: "embedding" }
@@ -435,14 +439,16 @@ export default Plugin.define({
         const restIds = restMatch
           ? restMatch[1].split(",").map((id) => id.trim()).filter(Boolean)
           : []
-        if (knownCatalog && restIds.length) {
-          const visibleIds = new Set([...skills.map((s) => s.id), ...restIds])
-          const catalogIds = new Set(knownCatalog.map((s) => s.id))
-          if (visibleIds.size === catalogIds.size && [...visibleIds].every((id) => catalogIds.has(id))) {
-            skills = knownCatalog
-          }
+        const visibleIds = new Set([...skills.map((s) => s.id), ...restIds])
+        const visibleIdsKey = [...visibleIds].sort().join("\u0000")
+        if (knownCatalog && restIds.length && knownCatalogIds === visibleIdsKey) {
+          skills = knownCatalog
         } else if (skills.length > TOP_K) {
-          knownCatalog = skills
+          knownCatalog = [...skills, ...restIds.map((id) => {
+            const existing = skills.find((s) => s.id === id)
+            return existing ?? { id, name: id, desc: "" }
+          })]
+          knownCatalogIds = [...new Set(knownCatalog.map((s) => s.id))].sort().join("\u0000")
         }
 
         if (skills.length <= TOP_K) return
