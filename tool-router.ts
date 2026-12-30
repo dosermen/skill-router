@@ -133,7 +133,13 @@ async function embed(inputs: string[]): Promise<number[][]> {
     return data
       .slice()
       .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
-      .map((d: any) => d.embedding as number[])
+      .map((d: any) => {
+        const vector = d?.embedding
+        if (!Array.isArray(vector) || !vector.length || !vector.every((x: unknown) => typeof x === "number" && Number.isFinite(x))) {
+          throw new Error("embed returned an invalid embedding")
+        }
+        return vector as number[]
+      })
   } finally {
     clearTimeout(timer)
   }
@@ -145,6 +151,7 @@ function cos(a: number[], b: number[]): number {
   let nb = 0
   const n = Math.min(a.length, b.length)
   for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(a[i]) || !Number.isFinite(b[i])) return 0
     dot += a[i] * b[i]
     na += a[i] * a[i]
     nb += b[i] * b[i]

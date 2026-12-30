@@ -40,7 +40,7 @@ const FAIL_COOLDOWN_MS = 120000
 const BM25_K1 = 1.5
 const BM25_B = 0.75
 
-const BLOCK_RE = /Skills provide specialized instructions and workflows for specific tasks\.[\s\S]*?<\/available_skills>/
+const BLOCK_RE = /Skills provide specialized instructions and workflows for specific tasks\.[\s\S]*?<\/available_skills>(?:\nOther available skills \(id only - load by id with the skill tool if relevant\):[^\n]*)?/
 const SKILL_RE = /<skill>\s*<id>([^<]+)<\/id>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>\s*<\/skill>/g
 
 export type SkillEntry = { id: string; name: string; desc: string }
@@ -215,6 +215,10 @@ function note(msg: string): void {
 function postJson(url: string, body: unknown, timeoutMs: number): Promise<any> {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      reject(new Error(`unsupported embed protocol: ${u.protocol}`))
+      return
+    }
     const payload = JSON.stringify(body)
     const request = u.protocol === "https:" ? httpsRequest : httpRequest
     const req = request(
@@ -256,7 +260,13 @@ async function embed(inputs: string[], timeoutMs = QUERY_TIMEOUT_MS): Promise<nu
   return data
     .slice()
     .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
-    .map((d) => d.embedding as number[])
+    .map((d) => {
+      const vector = d?.embedding
+      if (!Array.isArray(vector) || !vector.length || !vector.every((x: unknown) => typeof x === "number" && Number.isFinite(x))) {
+        throw new Error("embed returned an invalid embedding")
+      }
+      return vector as number[]
+    })
 }
 
 export function cosine(a: number[], b: number[]): number {
@@ -265,6 +275,7 @@ export function cosine(a: number[], b: number[]): number {
   let nb = 0
   const n = Math.min(a.length, b.length)
   for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(a[i]) || !Number.isFinite(b[i])) return 0
     dot += a[i] * b[i]
     na += a[i] * a[i]
     nb += b[i] * b[i]
@@ -308,7 +319,16 @@ function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
   const key = createHash("sha256").update(EMBED_MODEL + "\u0000" + docs.join("\u0000")).digest("hex")
   try {
     const cached = JSON.parse(readFileSync(CACHE, "utf-8"))
-    if (cached?.key === key && Array.isArray(cached.vecs) && cached.vecs.length === docs.length) {
+    if (
+      cached?.key === key
+      && Array.isArray(cached.vecs)
+      && cached.vecs.length === docs.length
+      && cached.vecs.every((v: unknown) =>
+        Array.isArray(v)
+        && v.length > 0
+        && v.every((x) => typeof x === "number" && Number.isFinite(x)),
+      )
+    ) {
       return Promise.resolve(cached.vecs as number[][])
     }
   } catch {
@@ -359,6 +379,7 @@ function lastUserText(messages: any): string {
 
 let skipUntil = 0
 let embedDownUntil = 0
+let knownCatalog: SkillEntry[] | null = null
 
 async function rankSkills(skills: SkillEntry[], query: string): Promise<{ ranked: RankedSkill[]; mode: string } | null> {
   if (Date.now() >= embedDownUntil) {
@@ -403,12 +424,27 @@ export default Plugin.define({
         }
         if (!part || !match) return
         const block = match[0]
-        const skills: SkillEntry[] = []
+        let skills: SkillEntry[] = []
         const re = new RegExp(SKILL_RE.source, "g")
         let sm: RegExpExecArray | null
         while ((sm = re.exec(block))) {
           skills.push({ id: sm[1].trim(), name: sm[2].trim(), desc: sm[3].trim() })
         }
+
+        const restMatch = /\nOther available skills \(id only - load by id with the skill tool if relevant\): ([^\n]*)/.exec(block)
+        const restIds = restMatch
+          ? restMatch[1].split(",").map((id) => id.trim()).filter(Boolean)
+          : []
+        if (knownCatalog && restIds.length) {
+          const visibleIds = new Set([...skills.map((s) => s.id), ...restIds])
+          const catalogIds = new Set(knownCatalog.map((s) => s.id))
+          if (visibleIds.size === catalogIds.size && [...visibleIds].every((id) => catalogIds.has(id))) {
+            skills = knownCatalog
+          }
+        } else if (skills.length > TOP_K) {
+          knownCatalog = skills
+        }
+
         if (skills.length <= TOP_K) return
 
         const query = lastUserText(event.messages)

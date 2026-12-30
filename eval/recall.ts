@@ -63,7 +63,13 @@ async function embed(inputs: string[], timeoutMs = 240000): Promise<number[][]> 
   return data
     .slice()
     .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
-    .map((d) => d.embedding as number[])
+    .map((d) => {
+      const vector = d?.embedding
+      if (!Array.isArray(vector) || !vector.length || !vector.every((x: unknown) => typeof x === "number" && Number.isFinite(x))) {
+        throw new Error("embed returned an invalid embedding")
+      }
+      return vector as number[]
+    })
 }
 
 type Cache = { key: string; vecs: Record<string, number[]> }
@@ -73,11 +79,16 @@ const key = createHash("sha256")
   .digest("hex")
 let cache: Cache = { key: "", vecs: {} }
 try {
-  if (existsSync(CACHE)) cache = JSON.parse(readFileSync(CACHE, "utf-8"))
+  if (existsSync(CACHE)) {
+    const parsed: unknown = JSON.parse(readFileSync(CACHE, "utf-8"))
+    if (parsed && typeof parsed === "object" && "vecs" in parsed && parsed.vecs && typeof parsed.vecs === "object") {
+      cache = parsed as Cache
+    }
+  }
 } catch {
   /* ignore broken cache */
 }
-if (cache.key !== key) cache = { key, vecs: {} }
+if (cache.key !== key || !cache.vecs || typeof cache.vecs !== "object") cache = { key, vecs: {} }
 const missingDocs = docs.filter((d) => !cache.vecs["doc:" + d])
 const missingQueries = queries.map((x) => x.q).filter((q) => !cache.vecs["q:" + q])
 if (missingDocs.length) {
