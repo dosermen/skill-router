@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="800" fill="#f8fafc"/>
+
+  <!-- Title -->
+  <g font-family="Segoe UI, Arial, Helvetica, sans-serif">
+    <text x="40" y="46" font-size="26" font-weight="700" fill="#0f172a">skill-router — OpenCode V2 plugin</text>
+    <text x="40" y="74" font-size="15" fill="#475569">Hook ctx.session.hook("context") · rewrites the &lt;available_skills&gt; block in event.system before every model call</text>
+  </g>
+
+  <!-- Row 1: pipeline boxes -->
+  <g font-family="Segoe UI, Arial, Helvetica, sans-serif">
+    <rect x="40" y="105" width="205" height="132" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="56" y="133" font-size="15" font-weight="700" fill="#0f172a">1 · Latest user message</text>
+    <text x="56" y="160" font-size="13" fill="#475569">«сравни два прогона</text>
+    <text x="56" y="182" font-size="13" fill="#475569">llama-bench: baseline</text>
+    <text x="56" y="204" font-size="13" fill="#475569">и вариант»</text>
+
+    <line x1="245" y1="171" x2="284" y2="171" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <rect x="290" y="105" width="235" height="132" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="306" y="133" font-size="15" font-weight="700" fill="#0f172a">2 · Embed the query</text>
+    <text x="306" y="158" font-size="13" fill="#475569">POST 127.0.0.1:5031</text>
+    <text x="306" y="180" font-size="13" fill="#475569">/v1/embeddings · Qwen3-Embedding-0.6B</text>
+    <text x="306" y="202" font-size="13" fill="#475569">1024-d vector · ~0.8 s</text>
+    <text x="306" y="224" font-size="13" fill="#475569">cached per message text</text>
+
+    <line x1="525" y1="171" x2="564" y2="171" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <rect x="570" y="105" width="265" height="132" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="586" y="133" font-size="15" font-weight="700" fill="#0f172a">3 · Cosine vs catalog cache</text>
+    <text x="586" y="158" font-size="13" fill="#475569">20–21 cached skill vectors</text>
+    <text x="586" y="180" font-size="13" fill="#475569">cache.json — rebuilt only</text>
+    <text x="586" y="202" font-size="13" fill="#475569">when the skill set changes</text>
+    <text x="586" y="224" font-size="13" fill="#475569">(one-off, ~9–70 s)</text>
+
+    <line x1="835" y1="171" x2="884" y2="171" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <rect x="890" y="105" width="270" height="132" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="906" y="133" font-size="15" font-weight="700" fill="#0f172a">4 · Top-5 kept in full</text>
+    <text x="906" y="158" font-size="13" fill="#475569">5 full &lt;skill&gt; descriptions</text>
+    <text x="906" y="180" font-size="13" fill="#475569">rest → one line of ids:</text>
+    <text x="906" y="202" font-size="13" fill="#475569">"Other available skills …"</text>
+    <text x="906" y="224" font-size="13" fill="#475569">block 8.3K → 3.0K chars</text>
+  </g>
+
+  <!-- Section B: before / after bars -->
+  <g font-family="Segoe UI, Arial, Helvetica, sans-serif">
+    <text x="40" y="282" font-size="18" font-weight="700" fill="#0f172a">What changes in the system prompt</text>
+    <text x="40" y="306" font-size="13" fill="#64748b">Before — all 20 skills with full descriptions (a fresh session):</text>
+
+    <rect x="40" y="316" width="1040" height="32" rx="6" fill="#fee2e2" stroke="#ef4444" stroke-width="1.5"/>
+    <text x="58" y="337" font-size="13" font-weight="600" fill="#7f1d1d">8 264 chars · ≈ 2 070 tokens</text>
+    <text x="1064" y="337" font-size="13" text-anchor="end" fill="#7f1d1d">≈ 41% of the assembled system prompt</text>
+
+    <text x="40" y="376" font-size="13" fill="#64748b">After — top-5 full descriptions + one id-only line (example: «сравни два прогона llama-bench…»):</text>
+
+    <rect x="40" y="386" width="385" height="32" rx="6" fill="#dcfce7" stroke="#22c55e" stroke-width="1.5"/>
+    <text x="58" y="407" font-size="13" font-weight="600" fill="#166534">3 055 chars · ≈ 760 tokens</text>
+    <text x="445" y="407" font-size="13" font-weight="600" fill="#166534">−5 209 chars (−63%) · ≈ −1 310 tokens per step</text>
+  </g>
+
+  <!-- Section C: measured cases -->
+  <g font-family="Segoe UI, Arial, Helvetica, sans-serif">
+    <text x="40" y="456" font-size="15" font-weight="700" fill="#0f172a">Measured cases (from skill-router.log)</text>
+  </g>
+  <g font-family="Consolas, 'Courier New', monospace" font-size="12.5" fill="#334155">
+    <text x="40" y="480">«сравни два прогона llama-bench…»    → bench-compare 0.80, bigrun 0.74, skill-creator 0.64, opencode 0.58, security-audit 0.56 · 8264→3055</text>
+    <text x="40" y="502">«поищи в интернете свежие новости…»   → web-search 0.52, research 0.49, opencode 0.42, find-skills 0.42, bench-compare 0.42 · 8264→3012</text>
+    <text x="40" y="524">«проверь безопасность кода на уязв…»  → security-audit 0.65, opencode 0.55, bench-compare 0.49, report 0.48, skill-creator 0.48 · 8264→2887</text>
+    <text x="40" y="546">«ставлю глобально» (live, 21 skills) → research 0.56, skill-creator 0.55, writing-for-agents 0.53, find-skills 0.53, opencode 0.51 · 10014→3084</text>
+  </g>
+
+  <!-- Section D: code box -->
+  <rect x="40" y="566" width="1120" height="166" rx="8" fill="#0f172a"/>
+  <g font-family="Consolas, 'Courier New', monospace" font-size="12.5" fill="#e2e8f0">
+    <text x="56" y="590">&lt;available_skills&gt;</text>
+    <text x="56" y="612">  &lt;skill&gt;&lt;id&gt;bench-compare&lt;/id&gt;&lt;name&gt;bench-compare&lt;/name&gt;&lt;description&gt;… full …&lt;/description&gt;&lt;/skill&gt;   (top-5, as-is)</text>
+    <text x="56" y="634">  … 4 more full &lt;skill&gt; entries …</text>
+    <text x="56" y="656">&lt;/available_skills&gt;</text>
+    <text x="56" y="680">Other available skills (id only - load by id with the skill tool if relevant): defuddle, diagnosing-bugs, find-skills, gh-cli,</text>
+    <text x="56" y="702">github-triage, log-analysis, modern-cpp, powershell-windows, report, research, vulkan-encyclopedia, web-search,</text>
+    <text x="56" y="724">writing-changelogs, writing-for-agents, writing-issues</text>
+  </g>
+
+  <!-- Footer -->
+  <g font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" fill="#64748b">
+    <text x="40" y="766">Fail-open: endpoint down or parse error → prompt untouched, 120 s cooldown · only the outgoing request changes, history/config stay intact</text>
+  </g>
+</svg>

@@ -4,6 +4,34 @@ English | [Русский](README.ru.md)
 
 An OpenCode V2 plugin that routes the skill list at model dispatch time: instead of every available skill's full description sitting in the system prompt on every step, only the top-K skills most similar to the latest user message keep their full description; the rest are listed by id on one line and remain loadable with the `skill` tool.
 
+![skill-router flow: user message → embed query → cosine vs cached catalog → top-5 full descriptions + id-only line](docs/skill-router.svg)
+
+## Concrete gains (measured)
+
+The `<available_skills>` block of a fresh 20-skill setup is **8 264 chars** — about **41 % of the assembled system prompt**. That whole block is re-sent on every model step. The router shrinks it to roughly **3 000 chars** per step, keeping the top-5 descriptions intact and all other skills listed by id.
+
+| Latest user message | Skills kept in full (cosine) | Block before → after |
+| --- | --- | --- |
+| «сравни два прогона llama-bench: baseline и вариант» | bench-compare 0.80, bigrun 0.74, skill-creator 0.64, opencode 0.58, security-audit 0.56 | 8 264 → 3 055 chars |
+| «поищи в интернете свежие новости про видеокарты» | web-search 0.52, research 0.49, opencode 0.42, find-skills 0.42, bench-compare 0.42 | 8 264 → 3 012 chars |
+| «проверь безопасность этого кода на уязвимости» | security-audit 0.65, opencode 0.55, bench-compare 0.49, report 0.48, skill-creator 0.48 | 8 264 → 2 887 chars |
+| «ставлю глобально» (live session, 21 skills) | research 0.56, skill-creator 0.55, writing-for-agents 0.53, find-skills 0.53, opencode 0.51 | 10 014 → 3 084 chars |
+
+- **Per step:** about **−5 200 chars ≈ −1 300 tokens** (est. chars/4) — **−63 %** of the block, **−25 %** of the whole system prompt (char counts are exact, from `skill-router.log`).
+- **Cost:** one embedding round-trip per new user message (~0.6–1 s on the phone endpoint used for testing; 0 ms on repeats inside the same turn, the query vector is cached by message text), plus a one-off catalog rebuild (~9–70 s) only when the skill set changes.
+- **Scaling:** before grows linearly (~400 chars per skill: 40 skills ≈ 16 K chars), after stays ~top-5 + one id line (~2.8 K chars at 40 skills).
+- **Routing quality:** the queries that need a skill put it first — benchmarking → `bench-compare`, web lookup → `web-search`, security review → `security-audit`.
+
+What the rewrite looks like for the first row:
+
+```text
+<available_skills>
+  <skill><id>bench-compare</id><name>bench-compare</name><description>… full …</description></skill>   (top-5, as-is)
+  … 4 more full <skill> entries …
+</available_skills>
+Other available skills (id only - load by id with the skill tool if relevant): defuddle, diagnosing-bugs, find-skills, gh-cli, github-triage, log-analysis, modern-cpp, powershell-windows, report, research, vulkan-encyclopedia, web-search, writing-changelogs, writing-for-agents, writing-issues
+```
+
 ## How it works
 
 OpenCode V2 plugins can register `ctx.session.hook("context", event)`, which runs before every agent-loop model request with the assembled `event.system` parts and `event.messages`.
