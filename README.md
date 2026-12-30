@@ -1,5 +1,7 @@
 # skill-router
 
+English | [Русский](README.ru.md)
+
 An OpenCode V2 plugin that routes the skill list at model dispatch time: instead of every available skill's full description sitting in the system prompt on every step, only the top-K skills most similar to the latest user message keep their full description; the rest are listed by id on one line and remain loadable with the `skill` tool.
 
 ## How it works
