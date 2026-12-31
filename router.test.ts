@@ -4,7 +4,7 @@ mock.module("@opencode/plugin", () => ({
   Plugin: { define: (definition: unknown) => definition },
 }))
 
-const { adaptiveKeep, bm25Rank, cosine, fuseHybrid, tokenize } = await import("./skill-router")
+const { adaptiveKeep, bm25Rank, cosine, fuseHybrid, refreshCatalog, tokenize } = await import("./skill-router")
 const { liteTool, cos } = await import("./tool-router")
 
 type SkillEntry = { id: string; name: string; desc: string }
@@ -81,6 +81,37 @@ describe("adaptive keep", () => {
     expect(adaptiveKeep([0.01], 0.8)).toBe(1)
     expect(adaptiveKeep([-0.2, -0.5], 0.8)).toBe(2)
     expect(adaptiveKeep([], 0.8)).toBe(0)
+  })
+})
+
+describe("catalog refresh", () => {
+  test("syncs an edited visible description into the catalog", () => {
+    const catalog = [
+      { id: "a", name: "a", desc: "old description" },
+      { id: "b", name: "b", desc: "untouched" },
+    ]
+    const changed = refreshCatalog(catalog, [{ id: "a", name: "a", desc: "new description" }])
+    expect(changed).toBe(true)
+    expect(catalog[0].desc).toBe("new description")
+    expect(catalog[1].desc).toBe("untouched")
+  })
+
+  test("syncs a renamed skill and ignores unknown ids", () => {
+    const catalog = [{ id: "a", name: "old-name", desc: "d" }]
+    const changed = refreshCatalog(catalog, [
+      { id: "a", name: "new-name", desc: "d" },
+      { id: "ghost", name: "ghost", desc: "not in catalog" },
+    ])
+    expect(changed).toBe(true)
+    expect(catalog[0].name).toBe("new-name")
+    expect(catalog.length).toBe(1)
+  })
+
+  test("no-op when nothing changed", () => {
+    const catalog = [{ id: "a", name: "a", desc: "same" }]
+    const changed = refreshCatalog(catalog, [{ id: "a", name: "a", desc: "same" }])
+    expect(changed).toBe(false)
+    expect(catalog[0].desc).toBe("same")
   })
 })
 

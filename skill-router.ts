@@ -373,6 +373,26 @@ export function adaptiveKeep(scores: number[], ratio: number): number {
   return Math.max(1, k)
 }
 
+// Stale-catalog guard: when the id set matches, the incoming block may still
+// carry NEWER name/desc for a visible skill (its SKILL.md was edited) than the
+// in-memory catalog. Sync visible entries into the catalog so ranking never
+// uses pre-edit descriptions until a process restart. Returns true on change
+// (the catalog vector cache re-keys itself off docText, so vectors follow).
+export function refreshCatalog(catalog: SkillEntry[], visible: SkillEntry[]): boolean {
+  const byId = new Map(catalog.map((s) => [s.id, s]))
+  let changed = false
+  for (const s of visible) {
+    const e = byId.get(s.id)
+    if (!e) continue
+    if (e.name !== s.name || e.desc !== s.desc) {
+      e.name = s.name
+      e.desc = s.desc
+      changed = true
+    }
+  }
+  return changed
+}
+
 function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
   const docs = skills.map(docText)
   const key = createHash("sha256")
@@ -510,6 +530,7 @@ export default Plugin.define({
         const visibleIds = new Set([...skills.map((s) => s.id), ...restIds])
         const visibleIdsKey = [...visibleIds].sort().join("\u0000")
         if (knownCatalog && restIds.length && knownCatalogIds === visibleIdsKey) {
+          if (refreshCatalog(knownCatalog, skills)) note(`catalog refreshed (${skills.length} visible entries re-synced, desc may have changed)`)
           skills = knownCatalog
         } else if (skills.length > TOP_K) {
           knownCatalog = [...skills, ...restIds.map((id) => {
