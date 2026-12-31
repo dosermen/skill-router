@@ -21,11 +21,15 @@
 //
 // Nothing is written outside the cache/log dir below.
 //
-// Env overrides:
+// Env overrides (all read at call time, not import time, so integration tests
+// can flip them per case - production env is stable for the process anyway):
 //   SKILL_ROUTER_EMBED_URL / SKILL_ROUTER_EMBED_MODEL / SKILL_ROUTER_TOP_K
 //   SKILL_ROUTER_LOG / SKILL_ROUTER_CACHE / SKILL_ROUTER_DISABLE (kill switch for A/B)
 //   SKILL_ROUTER_HYBRID=0 (pure cosine, A/B) / SKILL_ROUTER_HYBRID_W_COS (default 0.65)
 //   SKILL_ROUTER_ADAPTIVE_TOPK=0 (always keep TOP_K, A/B) / SKILL_ROUTER_KEEP_RATIO (default 0.8)
+//
+// Test surface: runHook(event) runs the context-hook body against a synthetic
+// event; __resetStateForTests() clears cooldowns/catalog/query cache.
 //
 // Rollback: delete this file (plugin watcher unloads it).
 import { Plugin } from "@opencode/plugin"
@@ -36,28 +40,37 @@ import { dirname, join } from "node:path"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 
-const EMBED_URL = process.env.SKILL_ROUTER_EMBED_URL || "http://127.0.0.1:5041/v1/embeddings"
-const EMBED_MODEL = process.env.SKILL_ROUTER_EMBED_MODEL || "Qwen3-Embedding-0.6B"
-const parsedTopK = Number(process.env.SKILL_ROUTER_TOP_K || 5)
-const TOP_K = Number.isFinite(parsedTopK) && parsedTopK >= 1 ? Math.floor(parsedTopK) : 5
 const BASE = join(homedir(), ".cache", "opencode", "skill-router")
-const LOG = process.env.SKILL_ROUTER_LOG || join(BASE, "skill-router.log")
-const CACHE = process.env.SKILL_ROUTER_CACHE || join(BASE, "cache.json")
-const CACHE_BUST = process.env.SKILL_ROUTER_CACHE_BUST || ""
 const QUERY_TIMEOUT_MS = 12000
 const CATALOG_TIMEOUT_MS = 240000
 const FAIL_COOLDOWN_MS = 120000
 const BM25_K1 = 1.5
 const BM25_B = 0.75
-const HYBRID_ON = process.env.SKILL_ROUTER_HYBRID !== "0"
-const parsedWCos = Number(process.env.SKILL_ROUTER_HYBRID_W_COS ?? 0.65)
-export const W_COS = Number.isFinite(parsedWCos) && parsedWCos >= 0 && parsedWCos <= 1 ? parsedWCos : 0.65
+
+const cfgEmbedUrl = () => process.env.SKILL_ROUTER_EMBED_URL || "http://127.0.0.1:5041/v1/embeddings"
+const cfgEmbedModel = () => process.env.SKILL_ROUTER_EMBED_MODEL || "Qwen3-Embedding-0.6B"
+const cfgTopK = () => {
+  const v = Number(process.env.SKILL_ROUTER_TOP_K || 5)
+  return Number.isFinite(v) && v >= 1 ? Math.floor(v) : 5
+}
+const cfgLog = () => process.env.SKILL_ROUTER_LOG || join(BASE, "skill-router.log")
+const cfgCache = () => process.env.SKILL_ROUTER_CACHE || join(BASE, "cache.json")
+const cfgCacheBust = () => process.env.SKILL_ROUTER_CACHE_BUST || ""
+const cfgHybridOn = () => process.env.SKILL_ROUTER_HYBRID !== "0"
+const cfgWCos = () => {
+  const v = Number(process.env.SKILL_ROUTER_HYBRID_W_COS ?? 0.65)
+  return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.65
+}
 // Adaptive TOP_K: keep a full description only while score >= top1 * KEEP_RATIO
 // (ids of the rest stay in the one-line list, so the model can still load them).
 // Flat top (uncertain) -> keep all, skewed top (confident) -> keep 1-2.
-const ADAPTIVE_ON = process.env.SKILL_ROUTER_ADAPTIVE_TOPK !== "0"
-const parsedKeepRatio = Number(process.env.SKILL_ROUTER_KEEP_RATIO ?? 0.8)
-const KEEP_RATIO = Number.isFinite(parsedKeepRatio) && parsedKeepRatio > 0 && parsedKeepRatio <= 1 ? parsedKeepRatio : 0.8
+const cfgAdaptiveOn = () => process.env.SKILL_ROUTER_ADAPTIVE_TOPK !== "0"
+const cfgKeepRatio = () => {
+  const v = Number(process.env.SKILL_ROUTER_KEEP_RATIO ?? 0.8)
+  return Number.isFinite(v) && v > 0 && v <= 1 ? v : 0.8
+}
+// Import-time snapshot kept for API compatibility; runtime paths call cfgWCos().
+export const W_COS = cfgWCos()
 
 const BLOCK_RE = /Skills provide specialized instructions and workflows for specific tasks\.[\s\S]*?<\/available_skills>(?:\nOther available skills \(id only - load by id with the skill tool if relevant\):[^\n]*)?/
 const SKILL_RE = /<skill>\s*<id>([^<]+)<\/id>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>\s*<\/skill>/g
@@ -224,8 +237,9 @@ export function expandQuery(tokens: string[]): Map<string, number> {
 
 function note(msg: string): void {
   try {
-    mkdirSync(dirname(LOG), { recursive: true })
-    appendFileSync(LOG, `${new Date().toISOString()} ${msg}\n`)
+    const logPath = cfgLog()
+    mkdirSync(dirname(logPath), { recursive: true })
+    appendFileSync(logPath, `${new Date().toISOString()} ${msg}\n`)
   } catch {
     /* log is diagnostics only */
   }
@@ -273,7 +287,7 @@ function postJson(url: string, body: unknown, timeoutMs: number): Promise<any> {
 }
 
 async function embed(inputs: string[], timeoutMs = QUERY_TIMEOUT_MS): Promise<number[][]> {
-  const json = await postJson(EMBED_URL, { model: EMBED_MODEL, input: inputs }, timeoutMs)
+  const json = await postJson(cfgEmbedUrl(), { model: cfgEmbedModel(), input: inputs }, timeoutMs)
   const data: any[] = Array.isArray(json?.data) ? json.data : []
   if (data.length !== inputs.length) throw new Error(`embed count ${data.length} != ${inputs.length}`)
   return data
@@ -339,7 +353,7 @@ export function bm25Rank(skills: SkillEntry[], query: string): RankedSkill[] {
 // mem audit), cosine raw clamped to [0,1] (absolute confidence; min-max would
 // stretch noise gaps and drown the lexical boost). Length mismatch ->
 // defensive pure-cosine pass-through.
-export function fuseHybrid(cos: number[], bm: number[], wCos: number = W_COS): number[] {
+export function fuseHybrid(cos: number[], bm: number[], wCos: number = cfgWCos()): number[] {
   const n = cos.length
   if (!n || bm.length !== n) return cos.slice()
   const wBm = 1 - wCos
@@ -396,10 +410,11 @@ export function refreshCatalog(catalog: SkillEntry[], visible: SkillEntry[]): bo
 function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
   const docs = skills.map(docText)
   const key = createHash("sha256")
-    .update(EMBED_URL + "\u0000" + EMBED_MODEL + "\u0000" + CACHE_BUST + "\u0000" + docs.join("\u0000"))
+    .update(cfgEmbedUrl() + "\u0000" + cfgEmbedModel() + "\u0000" + cfgCacheBust() + "\u0000" + docs.join("\u0000"))
     .digest("hex")
+  const cachePath = cfgCache()
   try {
-    const cached = JSON.parse(readFileSync(CACHE, "utf-8"))
+    const cached = JSON.parse(readFileSync(cachePath, "utf-8"))
     if (
       cached?.key === key
       && Array.isArray(cached.vecs)
@@ -418,8 +433,8 @@ function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
   }
   return embed(docs, CATALOG_TIMEOUT_MS).then((vecs) => {
     try {
-      mkdirSync(dirname(CACHE), { recursive: true })
-      writeFileSync(CACHE, JSON.stringify({ key, vecs }))
+      mkdirSync(dirname(cachePath), { recursive: true })
+      writeFileSync(cachePath, JSON.stringify({ key, vecs }))
     } catch {
       /* cache is optional */
     }
@@ -471,9 +486,9 @@ async function rankSkills(skills: SkillEntry[], query: string): Promise<{ ranked
       const vecs = await loadVectors(skills)
       if (vecs.some((v) => v.length !== qvec.length)) throw new Error("embedding dimensions differ")
       const cosScores = skills.map((s, i) => cosine(qvec, vecs[i] ?? []))
-      if (HYBRID_ON) {
+      if (cfgHybridOn()) {
         const bmScores = bm25Rank(skills, query).map((r) => r.score)
-        const fused = fuseHybrid(cosScores, bmScores)
+        const fused = fuseHybrid(cosScores, bmScores, cfgWCos())
         const ranked = skills.map((s, i) => ({ s, score: fused[i] }))
         ranked.sort((a, b) => b.score - a.score)
         return { ranked, mode: "hybrid" }
@@ -494,85 +509,100 @@ async function rankSkills(skills: SkillEntry[], query: string): Promise<{ ranked
   return { ranked, mode: "bm25" }
 }
 
+// The "context" hook body, exported so integration tests can drive it with a
+// synthetic event (system parts + messages) without a live OpenCode session.
+export async function runHook(event: any): Promise<void> {
+  try {
+    if (process.env.SKILL_ROUTER_DISABLE) return
+    if (Date.now() < skipUntil) return
+    const topK = cfgTopK()
+    const sys: any[] = event?.system ?? []
+    let part: any
+    let match: RegExpExecArray | null = null
+    for (const s of sys) {
+      if (typeof s?.text !== "string") continue
+      const mm = BLOCK_RE.exec(s.text)
+      if (mm) {
+        part = s
+        match = mm
+        break
+      }
+    }
+    if (!part || !match) return
+    const block = match[0]
+    let skills: SkillEntry[] = []
+    const re = new RegExp(SKILL_RE.source, "g")
+    let sm: RegExpExecArray | null
+    while ((sm = re.exec(block))) {
+      skills.push({ id: sm[1].trim(), name: sm[2].trim(), desc: sm[3].trim() })
+    }
+
+    const restMatch = /\nOther available skills \(id only - load by id with the skill tool if relevant\): ([^\n]*)/.exec(block)
+    const restIds = restMatch
+      ? restMatch[1].split(",").map((id) => id.trim()).filter(Boolean)
+      : []
+    const visibleIds = new Set([...skills.map((s) => s.id), ...restIds])
+    const visibleIdsKey = [...visibleIds].sort().join("\u0000")
+    if (knownCatalog && restIds.length && knownCatalogIds === visibleIdsKey) {
+      if (refreshCatalog(knownCatalog, skills)) note(`catalog refreshed (${skills.length} visible entries re-synced, desc may have changed)`)
+      skills = knownCatalog
+    } else if (skills.length > topK) {
+      knownCatalog = [...skills, ...restIds.map((id) => {
+        const existing = skills.find((s) => s.id === id)
+        return existing ?? { id, name: id, desc: "" }
+      })]
+      knownCatalogIds = [...new Set(knownCatalog.map((s) => s.id))].sort().join("\u0000")
+    }
+
+    if (skills.length <= topK) return
+
+    const query = lastUserText(event.messages)
+    if (!query) return
+    const result = await rankSkills(skills, query)
+    if (!result) return
+    const scored = result.ranked
+    const top = scored.slice(0, topK)
+    const keepN = Math.min(cfgAdaptiveOn() ? adaptiveKeep(top.map((t) => t.score), cfgKeepRatio()) : top.length, top.length)
+    const kept = top.slice(0, keepN)
+    const rest = scored.slice(keepN)
+
+    const head = block.slice(0, block.indexOf("<available_skills>") + "<available_skills>".length)
+    const topXml = kept
+      .map(
+        ({ s }) =>
+          `  <skill>\n    <id>${s.id}</id>\n    <name>${s.name}</name>\n    <description>${s.desc}</description>\n  </skill>`,
+      )
+      .join("\n")
+    const restLine = rest.length
+      ? `\nOther available skills (id only - load by id with the skill tool if relevant): ${rest.map((r) => r.s.id).join(", ")}\n`
+      : "\n"
+    const newBlock = `${head}\n${topXml}\n</available_skills>${restLine}`
+
+    part.text = part.text.replace(block, newBlock)
+    note(
+      `mode=${result.mode} query="${query.replace(/\s+/g, " ").slice(0, 90)}" top=${top.map((t) => `${t.s.id}:${t.score.toFixed(2)}`).join(",")} margin=${(top[0].score - (top[1]?.score ?? 0)).toFixed(2)} keepK=${keepN}/${top.length} block ${block.length}->${newBlock.length} chars`,
+    )
+  } catch (err) {
+    skipUntil = Date.now() + FAIL_COOLDOWN_MS
+    note(`hook failed (fail-open, cooldown ${Math.round(FAIL_COOLDOWN_MS / 1000)}s): ${err}`)
+  }
+}
+
+// Test-only: drop all module state so each integration case starts clean
+// (cooldowns, the in-memory catalog, the query-vector cache).
+export function __resetStateForTests(): void {
+  skipUntil = 0
+  embedDownUntil = 0
+  knownCatalog = null
+  knownCatalogIds = ""
+  queryCache.clear()
+}
+
 export default Plugin.define({
   id: "skill-router",
   async setup(ctx) {
     note("plugin setup (re)loaded")
-    const registration = await ctx.session.hook("context", async (event: any) => {
-      try {
-        if (process.env.SKILL_ROUTER_DISABLE) return
-        if (Date.now() < skipUntil) return
-        const sys: any[] = event?.system ?? []
-        let part: any
-        let match: RegExpExecArray | null = null
-        for (const s of sys) {
-          if (typeof s?.text !== "string") continue
-          const mm = BLOCK_RE.exec(s.text)
-          if (mm) {
-            part = s
-            match = mm
-            break
-          }
-        }
-        if (!part || !match) return
-        const block = match[0]
-        let skills: SkillEntry[] = []
-        const re = new RegExp(SKILL_RE.source, "g")
-        let sm: RegExpExecArray | null
-        while ((sm = re.exec(block))) {
-          skills.push({ id: sm[1].trim(), name: sm[2].trim(), desc: sm[3].trim() })
-        }
-
-        const restMatch = /\nOther available skills \(id only - load by id with the skill tool if relevant\): ([^\n]*)/.exec(block)
-        const restIds = restMatch
-          ? restMatch[1].split(",").map((id) => id.trim()).filter(Boolean)
-          : []
-        const visibleIds = new Set([...skills.map((s) => s.id), ...restIds])
-        const visibleIdsKey = [...visibleIds].sort().join("\u0000")
-        if (knownCatalog && restIds.length && knownCatalogIds === visibleIdsKey) {
-          if (refreshCatalog(knownCatalog, skills)) note(`catalog refreshed (${skills.length} visible entries re-synced, desc may have changed)`)
-          skills = knownCatalog
-        } else if (skills.length > TOP_K) {
-          knownCatalog = [...skills, ...restIds.map((id) => {
-            const existing = skills.find((s) => s.id === id)
-            return existing ?? { id, name: id, desc: "" }
-          })]
-          knownCatalogIds = [...new Set(knownCatalog.map((s) => s.id))].sort().join("\u0000")
-        }
-
-        if (skills.length <= TOP_K) return
-
-        const query = lastUserText(event.messages)
-        if (!query) return
-        const result = await rankSkills(skills, query)
-        if (!result) return
-        const scored = result.ranked
-        const top = scored.slice(0, TOP_K)
-        const keepN = Math.min(ADAPTIVE_ON ? adaptiveKeep(top.map((t) => t.score), KEEP_RATIO) : top.length, top.length)
-        const kept = top.slice(0, keepN)
-        const rest = scored.slice(keepN)
-
-        const head = block.slice(0, block.indexOf("<available_skills>") + "<available_skills>".length)
-        const topXml = kept
-          .map(
-            ({ s }) =>
-              `  <skill>\n    <id>${s.id}</id>\n    <name>${s.name}</name>\n    <description>${s.desc}</description>\n  </skill>`,
-          )
-          .join("\n")
-        const restLine = rest.length
-          ? `\nOther available skills (id only - load by id with the skill tool if relevant): ${rest.map((r) => r.s.id).join(", ")}\n`
-          : "\n"
-        const newBlock = `${head}\n${topXml}\n</available_skills>${restLine}`
-
-        part.text = part.text.replace(block, newBlock)
-        note(
-          `mode=${result.mode} query="${query.replace(/\s+/g, " ").slice(0, 90)}" top=${top.map((t) => `${t.s.id}:${t.score.toFixed(2)}`).join(",")} margin=${(top[0].score - (top[1]?.score ?? 0)).toFixed(2)} keepK=${keepN}/${top.length} block ${block.length}->${newBlock.length} chars`,
-        )
-      } catch (err) {
-        skipUntil = Date.now() + FAIL_COOLDOWN_MS
-        note(`hook failed (fail-open, cooldown ${Math.round(FAIL_COOLDOWN_MS / 1000)}s): ${err}`)
-      }
-    })
+    const registration = await ctx.session.hook("context", runHook)
     return () => {
       void registration.dispose()
     }
