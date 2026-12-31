@@ -8,6 +8,13 @@
 // Ranking: embedding cosine against an OpenAI-compatible endpoint (default local CPU server
 // http://127.0.0.1:5041/v1/embeddings, Qwen3-Embedding-0.6B). Catalog vectors are cached;
 // query vector is cached per text (the same user message repeats on every tool step of a turn).
+// Both signals are fused (mode=hybrid, mem-recall parity): BM25 is min-max
+// normalized over the candidate set, cosine contributes its raw value clamped
+// to [0,1] (absolute confidence - min-max would stretch a 0.02 noise gap to the
+// full range and drown out lexical evidence), then a weighted sum with
+// W_COS/W_BM25, so an exact lexical hit lifts the right skill above semantic
+// near-neighbours (top1-top2 margin = confidence). An all-equal BM25 range
+// contributes 0 (no lexical evidence, mem audit).
 // If the endpoint fails, the plugin backs off from embeddings for FAIL_COOLDOWN_MS and ranks lexically with
 // BM25 over the skill ids/names/descriptions instead, so routing keeps working offline.
 // If BM25 finds no lexical overlap at all, the prompt is left untouched (fail-open).
@@ -17,6 +24,8 @@
 // Env overrides:
 //   SKILL_ROUTER_EMBED_URL / SKILL_ROUTER_EMBED_MODEL / SKILL_ROUTER_TOP_K
 //   SKILL_ROUTER_LOG / SKILL_ROUTER_CACHE / SKILL_ROUTER_DISABLE (kill switch for A/B)
+//   SKILL_ROUTER_HYBRID=0 (pure cosine, A/B) / SKILL_ROUTER_HYBRID_W_COS (default 0.65)
+//   SKILL_ROUTER_ADAPTIVE_TOPK=0 (always keep TOP_K, A/B) / SKILL_ROUTER_KEEP_RATIO (default 0.8)
 //
 // Rollback: delete this file (plugin watcher unloads it).
 import { Plugin } from "@opencode/plugin"
@@ -39,6 +48,15 @@ const CATALOG_TIMEOUT_MS = 240000
 const FAIL_COOLDOWN_MS = 120000
 const BM25_K1 = 1.5
 const BM25_B = 0.75
+const HYBRID_ON = process.env.SKILL_ROUTER_HYBRID !== "0"
+const parsedWCos = Number(process.env.SKILL_ROUTER_HYBRID_W_COS ?? 0.65)
+export const W_COS = Number.isFinite(parsedWCos) && parsedWCos >= 0 && parsedWCos <= 1 ? parsedWCos : 0.65
+// Adaptive TOP_K: keep a full description only while score >= top1 * KEEP_RATIO
+// (ids of the rest stay in the one-line list, so the model can still load them).
+// Flat top (uncertain) -> keep all, skewed top (confident) -> keep 1-2.
+const ADAPTIVE_ON = process.env.SKILL_ROUTER_ADAPTIVE_TOPK !== "0"
+const parsedKeepRatio = Number(process.env.SKILL_ROUTER_KEEP_RATIO ?? 0.8)
+const KEEP_RATIO = Number.isFinite(parsedKeepRatio) && parsedKeepRatio > 0 && parsedKeepRatio <= 1 ? parsedKeepRatio : 0.8
 
 const BLOCK_RE = /Skills provide specialized instructions and workflows for specific tasks\.[\s\S]*?<\/available_skills>(?:\nOther available skills \(id only - load by id with the skill tool if relevant\):[^\n]*)?/
 const SKILL_RE = /<skill>\s*<id>([^<]+)<\/id>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>\s*<\/skill>/g
@@ -315,6 +333,45 @@ export function bm25Rank(skills: SkillEntry[], query: string): RankedSkill[] {
   })
 }
 
+// Hybrid fusion (mem recall parity): BM25 min-max over the candidate set
+// (relative lexical evidence; an all-equal range contributes 0 - no evidence,
+// mem audit), cosine raw clamped to [0,1] (absolute confidence; min-max would
+// stretch noise gaps and drown the lexical boost). Length mismatch ->
+// defensive pure-cosine pass-through.
+export function fuseHybrid(cos: number[], bm: number[], wCos: number = W_COS): number[] {
+  const n = cos.length
+  if (!n || bm.length !== n) return cos.slice()
+  const wBm = 1 - wCos
+  let bmin = Infinity
+  let bmax = -Infinity
+  for (const b of bm) {
+    if (b < bmin) bmin = b
+    if (b > bmax) bmax = b
+  }
+  const out: number[] = []
+  for (let i = 0; i < n; i++) {
+    const bn = bmax > bmin ? (bm[i] - bmin) / (bmax - bmin) : 0
+    const cn = Math.min(1, Math.max(0, cos[i]))
+    out.push(wCos * cn + wBm * bn)
+  }
+  return out
+}
+
+// How many of the (desc-sorted) top scores keep a full description: everything
+// within `ratio` of top1. Non-positive top1 (pure-cosine negatives) -> keep all
+// (uncertain, fail-open direction). Always at least 1.
+export function adaptiveKeep(scores: number[], ratio: number): number {
+  if (!scores.length) return 0
+  const top1 = scores[0]
+  if (!(top1 > 0)) return scores.length
+  let k = 0
+  for (const s of scores) {
+    if (s >= top1 * ratio) k++
+    else break
+  }
+  return Math.max(1, k)
+}
+
 function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
   const docs = skills.map(docText)
   const key = createHash("sha256").update(EMBED_MODEL + "\u0000" + docs.join("\u0000")).digest("hex")
@@ -390,7 +447,15 @@ async function rankSkills(skills: SkillEntry[], query: string): Promise<{ ranked
       const qvec = await queryVector(query)
       const vecs = await loadVectors(skills)
       if (vecs.some((v) => v.length !== qvec.length)) throw new Error("embedding dimensions differ")
-      const ranked = skills.map((s, i) => ({ s, score: cosine(qvec, vecs[i] ?? []) }))
+      const cosScores = skills.map((s, i) => cosine(qvec, vecs[i] ?? []))
+      if (HYBRID_ON) {
+        const bmScores = bm25Rank(skills, query).map((r) => r.score)
+        const fused = fuseHybrid(cosScores, bmScores)
+        const ranked = skills.map((s, i) => ({ s, score: fused[i] }))
+        ranked.sort((a, b) => b.score - a.score)
+        return { ranked, mode: "hybrid" }
+      }
+      const ranked = skills.map((s, i) => ({ s, score: cosScores[i] }))
       ranked.sort((a, b) => b.score - a.score)
       return { ranked, mode: "embedding" }
     } catch (err) {
@@ -459,10 +524,12 @@ export default Plugin.define({
         if (!result) return
         const scored = result.ranked
         const top = scored.slice(0, TOP_K)
-        const rest = scored.slice(TOP_K)
+        const keepN = Math.min(ADAPTIVE_ON ? adaptiveKeep(top.map((t) => t.score), KEEP_RATIO) : top.length, top.length)
+        const kept = top.slice(0, keepN)
+        const rest = scored.slice(keepN)
 
         const head = block.slice(0, block.indexOf("<available_skills>") + "<available_skills>".length)
-        const topXml = top
+        const topXml = kept
           .map(
             ({ s }) =>
               `  <skill>\n    <id>${s.id}</id>\n    <name>${s.name}</name>\n    <description>${s.desc}</description>\n  </skill>`,
@@ -475,7 +542,7 @@ export default Plugin.define({
 
         part.text = part.text.replace(block, newBlock)
         note(
-          `mode=${result.mode} query="${query.replace(/\s+/g, " ").slice(0, 90)}" top=${top.map((t) => `${t.s.id}:${t.score.toFixed(2)}`).join(",")} block ${block.length}->${newBlock.length} chars`,
+          `mode=${result.mode} query="${query.replace(/\s+/g, " ").slice(0, 90)}" top=${top.map((t) => `${t.s.id}:${t.score.toFixed(2)}`).join(",")} margin=${(top[0].score - (top[1]?.score ?? 0)).toFixed(2)} keepK=${keepN}/${top.length} block ${block.length}->${newBlock.length} chars`,
         )
       } catch (err) {
         skipUntil = Date.now() + FAIL_COOLDOWN_MS

@@ -4,7 +4,7 @@ mock.module("@opencode/plugin", () => ({
   Plugin: { define: (definition: unknown) => definition },
 }))
 
-const { bm25Rank, cosine, tokenize } = await import("./skill-router")
+const { adaptiveKeep, bm25Rank, cosine, fuseHybrid, tokenize } = await import("./skill-router")
 const { liteTool, cos } = await import("./tool-router")
 
 type SkillEntry = { id: string; name: string; desc: string }
@@ -28,6 +28,59 @@ describe("skill router", () => {
     expect(cosine([1, 0], [1, 0])).toBe(1)
     expect(cosine([1, 0], [1])).toBe(0)
     expect(cosine([Number.NaN], [1])).toBe(0)
+  })
+})
+
+describe("hybrid fusion", () => {
+  test("lexical exact match lifts the right skill above a semantic twin", () => {
+    // skill A slightly BEHIND B on cosine, but a clear BM25 winner
+    const fused = fuseHybrid([0.6, 0.62], [5.0, 0.1], 0.65)
+    expect(fused[0]).toBeGreaterThan(fused[1])
+  })
+
+  test("equal BM25 contributes nothing (bn=0, cosine-only ranking)", () => {
+    const fused = fuseHybrid([0.4, 0.8], [3, 3], 0.65)
+    expect(fused[0]).toBeCloseTo(0.65 * 0.4, 5)
+    expect(fused[1]).toBeCloseTo(0.65 * 0.8, 5)
+  })
+
+  test("cosine is raw-clamped to [0,1], never stretched", () => {
+    const fused = fuseHybrid([-0.5, 1.5], [0, 0], 0.65)
+    expect(fused[0]).toBeCloseTo(0, 5)
+    expect(fused[1]).toBeCloseTo(0.65, 5)
+  })
+
+  test("length mismatch falls back to pure cosine", () => {
+    expect(fuseHybrid([0.5, 0.9], [1], 0.65)).toEqual([0.5, 0.9])
+    expect(fuseHybrid([], [], 0.65)).toEqual([])
+  })
+
+  test("wCos=0 is pure BM25 order, wCos=1 is pure cosine order", () => {
+    const bmOnly = fuseHybrid([0.9, 0.1], [1, 9], 0)
+    expect(bmOnly[1]).toBeGreaterThan(bmOnly[0])
+    const cosOnly = fuseHybrid([0.9, 0.1], [1, 9], 1)
+    expect(cosOnly[0]).toBeGreaterThan(cosOnly[1])
+  })
+})
+
+describe("adaptive keep", () => {
+  test("flat top keeps everything (uncertain -> fail-open)", () => {
+    expect(adaptiveKeep([0.62, 0.6, 0.6, 0.59, 0.58], 0.8)).toBe(5)
+  })
+
+  test("skewed top keeps only the clear winner", () => {
+    expect(adaptiveKeep([0.9, 0.3, 0.28, 0.27, 0.26], 0.8)).toBe(1)
+  })
+
+  test("moderate split trims the tail", () => {
+    // 0.68 * 0.8 = 0.544 -> keeps 0.68/0.61/0.58, drops 0.53/0.50
+    expect(adaptiveKeep([0.68, 0.61, 0.58, 0.53, 0.5], 0.8)).toBe(3)
+  })
+
+  test("never keeps zero, non-positive top1 keeps all", () => {
+    expect(adaptiveKeep([0.01], 0.8)).toBe(1)
+    expect(adaptiveKeep([-0.2, -0.5], 0.8)).toBe(2)
+    expect(adaptiveKeep([], 0.8)).toBe(0)
   })
 })
 
