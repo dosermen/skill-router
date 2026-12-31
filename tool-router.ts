@@ -201,6 +201,11 @@ function stripDesc(node: any): any {
 // Dormant ("lite") schema: tool stays callable, keeps required params + enum
 // params; drops verbose descriptions and optional tuning params. Structural
 // constraints are retained at the input level and inside kept properties.
+// Contract: every argument that validated against the original schema must
+// still validate against the lite one. For a closed input
+// (additionalProperties:false) dropping optional properties would invalidate
+// their calls, so the flag is relaxed to true whenever properties were
+// actually dropped (stripping docs alone never changes validation).
 export function liteTool(t: any): void {
   if (!t || typeof t !== "object") return
   const inp = t.input
@@ -219,6 +224,13 @@ export function liteTool(t: any): void {
   if (req.length) liteInput.required = req
   else delete liteInput.required
   delete liteInput.description
+  const dropped = Object.keys(props).some((name) => !keep.has(name))
+  // A dropped property used to be validated by its own schema, now by
+  // additionalProperties - unless that is permissive, previously-valid calls
+  // would start failing (false or a restrictive schema alike).
+  if (dropped && liteInput.additionalProperties !== undefined && liteInput.additionalProperties !== true) {
+    liteInput.additionalProperties = true
+  }
   const desc = String(t.description || "").split(". ")[0].trim()
   t.description = desc.length > 90 ? desc.slice(0, 87) + "..." : desc
   t.input = liteInput

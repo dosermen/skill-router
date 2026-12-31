@@ -442,14 +442,18 @@ function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
   })
 }
 
-// last query -> vector cache (same user message repeats on every tool step of a turn)
+// last query -> vector cache (same user message repeats on every tool step of a turn).
+// Keyed by endpoint+model+bust as well as by text: flipping SKILL_ROUTER_EMBED_URL
+// mid-process must not reuse a vector produced by the old endpoint (same guard
+// as the catalog cache key). The embed INPUT stays the plain query text.
 const queryCache = new Map<string, number[]>()
 
 async function queryVector(text: string): Promise<number[]> {
-  const key = text.slice(0, 2000)
+  const input = text.slice(0, 2000)
+  const key = cfgEmbedUrl() + "\u0000" + cfgEmbedModel() + "\u0000" + cfgCacheBust() + "\u0000" + input
   const hit = queryCache.get(key)
   if (hit) return hit
-  const [vec] = await embed([key], QUERY_TIMEOUT_MS)
+  const [vec] = await embed([input], QUERY_TIMEOUT_MS)
   if (!vec) throw new Error("empty query vector")
   if (queryCache.size >= 64) queryCache.delete(queryCache.keys().next().value as string)
   queryCache.set(key, vec)

@@ -132,8 +132,65 @@ describe("tool router", () => {
 
     liteTool(tool)
     expect(tool.input.required).toEqual(["query"])
-    expect(tool.input.additionalProperties).toBe(false)
+    // "optional" was dropped from a closed input: the flag must relax, otherwise a
+    // call with {query, optional} (valid before the transform) would now fail validation
+    expect(tool.input.additionalProperties).toBe(true)
     expect(tool.input.properties).toEqual({ query: { type: "string", minLength: 2 } })
+  })
+
+  test("closed input with nothing dropped keeps additionalProperties:false", () => {
+    const tool = {
+      description: "Every param is required or enum.",
+      input: {
+        type: "object",
+        additionalProperties: false,
+        required: ["mode"],
+        properties: {
+          mode: { type: "string", enum: ["a", "b"] },
+        },
+      },
+    }
+
+    liteTool(tool)
+    expect(tool.input.properties).toEqual({ mode: { type: "string", enum: ["a", "b"] } })
+    expect(tool.input.additionalProperties).toBe(false)
+  })
+
+  test("open input: dropping optional properties does not add additionalProperties", () => {
+    const tool = {
+      description: "Open object.",
+      input: {
+        type: "object",
+        required: ["query"],
+        properties: {
+          query: { type: "string" },
+          optional: { type: "boolean" },
+        },
+      },
+    }
+
+    liteTool(tool)
+    expect(tool.input.properties).toEqual({ query: { type: "string" } })
+    expect(tool.input.additionalProperties).toBeUndefined()
+  })
+
+  test("restrictive additionalProperties schema relaxes when properties are dropped", () => {
+    const tool = {
+      description: "Closed with a schema-typed additionalProperties.",
+      input: {
+        type: "object",
+        additionalProperties: { type: "string" },
+        required: ["query"],
+        properties: {
+          query: { type: "string" },
+          optional: { type: "number" },
+        },
+      },
+    }
+
+    liteTool(tool)
+    // optional (number) would be checked against {type:string} after the drop
+    expect(tool.input.additionalProperties).toBe(true)
   })
 
   test("lite schema removes docs and retains structural unions and patterns", () => {
