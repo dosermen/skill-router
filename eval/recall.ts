@@ -19,6 +19,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const EMBED_URL = process.env.SKILL_ROUTER_EMBED_URL || "http://127.0.0.1:5041/v1/embeddings"
 const EMBED_MODEL = process.env.SKILL_ROUTER_EMBED_MODEL || "Qwen3-Embedding-0.6B"
 const CACHE = join(HERE, ".embed-cache.json")
+const CACHE_BUST = process.env.SKILL_ROUTER_CACHE_BUST || ""
 
 const skillsPath = process.argv[2] || process.env.SKILL_ROUTER_EVAL_SKILLS
 if (!skillsPath) {
@@ -75,7 +76,7 @@ async function embed(inputs: string[], timeoutMs = 240000): Promise<number[][]> 
 type Cache = { key: string; vecs: Record<string, number[]> }
 const docs = skills.map(docText)
 const key = createHash("sha256")
-  .update(EMBED_MODEL + "\u0000" + docs.join("\u0000") + "\u0000" + queries.map((x) => x.q).join("\u0000"))
+  .update(EMBED_URL + "\u0000" + EMBED_MODEL + "\u0000" + CACHE_BUST + "\u0000" + docs.join("\u0000") + "\u0000" + queries.map((x) => x.q).join("\u0000"))
   .digest("hex")
 let cache: Cache = { key: "", vecs: {} }
 try {

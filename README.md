@@ -104,9 +104,14 @@ OpenCode discovers `.ts` files there automatically. A background CLI service (`o
 | --- | --- | --- |
 | `SKILL_ROUTER_EMBED_URL` | `http://127.0.0.1:5041/v1/embeddings` | OpenAI-compatible embeddings endpoint (HTTP) |
 | `SKILL_ROUTER_EMBED_MODEL` | `Qwen3-Embedding-0.6B` | Model name sent in the request body |
-| `SKILL_ROUTER_TOP_K` | `5` | Number of skills that keep their full description |
+| `SKILL_ROUTER_TOP_K` | `5` | Upper bound on how many skills keep their full description (adaptive keep may return fewer) |
+| `SKILL_ROUTER_HYBRID` | on | Set to `0` to rank by pure embedding cosine instead of the hybrid cosine+BM25 score (A/B) |
+| `SKILL_ROUTER_HYBRID_W_COS` | `0.65` | Cosine weight in the hybrid score; BM25 takes the remainder |
+| `SKILL_ROUTER_ADAPTIVE_TOPK` | on | Set to `0` to always keep exactly TOP_K descriptions instead of the adaptive count (A/B) |
+| `SKILL_ROUTER_KEEP_RATIO` | `0.8` | Adaptive keep: a full description stays while its score >= top1 * ratio (always 1..TOP_K) |
 | `SKILL_ROUTER_LOG` | `~/.cache/opencode/skill-router/skill-router.log` | Diagnostics log (one line per rewritten step) |
 | `SKILL_ROUTER_CACHE` | `~/.cache/opencode/skill-router/cache.json` | Catalog vector cache |
+| `SKILL_ROUTER_CACHE_BUST` | unset | Any changed value forces catalog and eval cache rebuilds when the endpoint model changes physically under the same URL/model name |
 | `SKILL_ROUTER_DISABLE` | unset | Set to any non-empty value to disable the hook in this process (for A/B runs) |
 
 Timeouts are constants in the file: query `12 s`, catalog `240 s`, failure cooldown `120 s`.

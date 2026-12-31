@@ -112,8 +112,9 @@ function buildStats() {
 
   const totalChars = skill.savedChars + tool.schemaSaved + tool.mcpSaved
   const estTok = Math.round(totalChars / 4)
-  const perStep = skill.steps ? Math.round(totalChars / skill.steps) : 0
-  return { since: since || null, skill, tool, totalChars, estTokens: estTok, avgCharsPerSkillStep: perStep }
+  const avgCharsPerSkillStep = skill.steps ? Math.round(skill.savedChars / skill.steps) : 0
+  const avgCharsPerToolStep = tool.steps ? Math.round((tool.schemaSaved + tool.mcpSaved) / tool.steps) : 0
+  return { since: since || null, skill, tool, totalChars, estTokens: estTok, avgCharsPerSkillStep, avgCharsPerToolStep }
 }
 
 // ---------------------------------------------------------------- live dashboard
@@ -172,13 +173,19 @@ const DASH_HTML = `<!doctype html>
 </div>
 
 <script>
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
 function bars(el, rec, unit) {
   var entries = Object.entries(rec || {}).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 8);
   if (!entries.length) { el.innerHTML = '<div class="sub">no data</div>'; return; }
   var max = entries[0][1] || 1;
   el.innerHTML = entries.map(function (e) {
     var pct = Math.round((e[1] / max) * 100);
-    return '<div class="bar-row"><div class="bar-label" title="' + e[0] + '">' + e[0] + '</div>' +
+    var label = escapeHtml(e[0]);
+    return '<div class="bar-row"><div class="bar-label" title="' + label + '">' + label + '</div>' +
       '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%"></div></div>' +
       '<div class="bar-val">' + e[1] + (unit || '') + '</div></div>';
   }).join('');
@@ -186,7 +193,7 @@ function bars(el, rec, unit) {
 function badges(el, rec) {
   var entries = Object.entries(rec || {});
   el.innerHTML = entries.length
-    ? entries.map(function (e) { return '<span class="badge">' + e[0] + ': ' + e[1] + '</span>'; }).join('')
+    ? entries.map(function (e) { return '<span class="badge">' + escapeHtml(e[0]) + ': ' + e[1] + '</span>'; }).join('')
     : '<div class="sub">no data</div>';
 }
 function card(v, k) {
@@ -214,7 +221,7 @@ async function tick() {
     document.getElementById('tail-tool').textContent = (d.tails.tool || []).join('\\n') || 'empty';
     var upd = d.mtimes.skill || d.mtimes.tool || '—';
     document.getElementById('sub').innerHTML =
-      'since: <b>' + (d.since || 'all') + '</b> &middot; last log activity: ' + upd +
+      'since: <b>' + escapeHtml(d.since || 'all') + '</b> &middot; last log activity: ' + escapeHtml(upd) +
       ' &middot; auto-refresh 5s &middot; est = chars/4';
   } catch (e) {
     document.getElementById('sub').textContent = 'fetch failed: ' + e;
@@ -244,13 +251,11 @@ if (serve) {
   })
   console.log(`stats dashboard: http://127.0.0.1:${port}  (since=${since || "all"}, auto-refresh 5s)`)
 } else {
-  const { skill, tool, totalChars, estTok, perStep } = (() => {
-    const s = buildStats()
-    return { skill: s.skill, tool: s.tool, totalChars: s.totalChars, estTok: s.estTokens, perStep: s.avgCharsPerSkillStep }
-  })()
+  const stats = buildStats()
+  const { skill, tool, totalChars, estTokens: estTok, avgCharsPerSkillStep: perStep, avgCharsPerToolStep } = stats
 
   if (jsonOut) {
-    console.log(JSON.stringify(buildStats(), null, 2))
+    console.log(JSON.stringify(stats, null, 2))
     process.exit(0)
   }
 
@@ -262,12 +267,14 @@ if (serve) {
   console.log(`  modes:        ${Object.entries(skill.modes).map(([k, v]) => `${k}=${v}`).join(", ") || "-"}`)
   console.log(`  saved:        ${skill.savedChars} chars (~${Math.round(skill.savedChars / 4)} tok, avg ${skill.steps ? Math.round(skill.savedChars / skill.steps) : 0} chars/step)`)
   console.log(`  kept:         ${skill.keepN ? `avg ${(skill.keepSum / skill.keepN).toFixed(2)} of TOP_K full descriptions (adaptive)` : "n/a (no keepK lines yet)"}`)
+  console.log(`  avg/step:     ${perStep} chars (~${Math.round(perStep / 4)} tok)`)
   console.log(`  top skills:   ${sortedTop.map(([k, v]) => `${k}:${v}`).join(", ") || "-"}`)
   console.log("")
   console.log("tool-router")
   console.log(`  steps:        ${tool.steps} (dormant=${tool.dormant}, keep=${tool.steps - tool.dormant})`)
   console.log(`  keep reasons: ${Object.entries(tool.keep).map(([k, v]) => `${k}=${v}`).join(", ") || "-"}`)
   console.log(`  saved:        schemas ${tool.schemaSaved} + mcp ${tool.mcpSaved} = ${tool.schemaSaved + tool.mcpSaved} chars (~${Math.round((tool.schemaSaved + tool.mcpSaved) / 4)} tok)`)
+  console.log(`  avg/step:     ${avgCharsPerToolStep} chars (~${Math.round(avgCharsPerToolStep / 4)} tok)`)
   console.log("")
   console.log(`TOTAL: ${totalChars} chars (~${estTok} tok), avg ~${perStep} chars (~${Math.round(perStep / 4)} tok) per skill-router step`)
 }

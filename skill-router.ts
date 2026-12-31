@@ -43,6 +43,7 @@ const TOP_K = Number.isFinite(parsedTopK) && parsedTopK >= 1 ? Math.floor(parsed
 const BASE = join(homedir(), ".cache", "opencode", "skill-router")
 const LOG = process.env.SKILL_ROUTER_LOG || join(BASE, "skill-router.log")
 const CACHE = process.env.SKILL_ROUTER_CACHE || join(BASE, "cache.json")
+const CACHE_BUST = process.env.SKILL_ROUTER_CACHE_BUST || ""
 const QUERY_TIMEOUT_MS = 12000
 const CATALOG_TIMEOUT_MS = 240000
 const FAIL_COOLDOWN_MS = 120000
@@ -374,7 +375,9 @@ export function adaptiveKeep(scores: number[], ratio: number): number {
 
 function loadVectors(skills: SkillEntry[]): Promise<number[][]> {
   const docs = skills.map(docText)
-  const key = createHash("sha256").update(EMBED_MODEL + "\u0000" + docs.join("\u0000")).digest("hex")
+  const key = createHash("sha256")
+    .update(EMBED_URL + "\u0000" + EMBED_MODEL + "\u0000" + CACHE_BUST + "\u0000" + docs.join("\u0000"))
+    .digest("hex")
   try {
     const cached = JSON.parse(readFileSync(CACHE, "utf-8"))
     if (

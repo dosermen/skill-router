@@ -177,13 +177,14 @@ function examples() {
 // Keys whose values are maps of property/definition names -> schemas; those names must be kept
 // verbatim (a parameter literally named "description" is a property, not a schema keyword).
 const NAME_MAP_KEYS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"])
+const DOC_KEYS = new Set(["description", "title", "examples", "$schema", "$comment"])
 
 function stripDesc(node: any): any {
   if (Array.isArray(node)) return node.map(stripDesc)
   if (node && typeof node === "object") {
     const out: any = {}
     for (const [k, v] of Object.entries(node)) {
-      if (k === "description") continue
+      if (DOC_KEYS.has(k)) continue
       if (NAME_MAP_KEYS.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
         const map: any = {}
         for (const [name, schema] of Object.entries(v)) map[name] = stripDesc(schema)
@@ -198,7 +199,8 @@ function stripDesc(node: any): any {
 }
 
 // Dormant ("lite") schema: tool stays callable, keeps required params + enum
-// params; drops verbose descriptions and optional tuning params.
+// params; drops verbose descriptions and optional tuning params. Structural
+// constraints are retained at the input level and inside kept properties.
 export function liteTool(t: any): void {
   if (!t || typeof t !== "object") return
   const inp = t.input
@@ -211,9 +213,15 @@ export function liteTool(t: any): void {
   }
   const newProps: any = {}
   for (const name of keep) if (props[name]) newProps[name] = stripDesc(props[name])
+  const liteInput = stripDesc(inp)
+  liteInput.type = "object"
+  liteInput.properties = newProps
+  if (req.length) liteInput.required = req
+  else delete liteInput.required
+  delete liteInput.description
   const desc = String(t.description || "").split(". ")[0].trim()
   t.description = desc.length > 90 ? desc.slice(0, 87) + "..." : desc
-  t.input = { type: "object", properties: newProps, ...(req.length ? { required: req } : {}) }
+  t.input = liteInput
 }
 
 function userTexts(messages: any): string[] {

@@ -90,9 +90,10 @@ describe("tool router", () => {
       description: "A tool with a detailed description.",
       input: {
         type: "object",
+        additionalProperties: false,
         required: ["query", "missing"],
         properties: {
-          query: { type: "string", description: "Search query" },
+          query: { type: "string", minLength: 2, description: "Search query" },
           optional: { type: "boolean", description: "Optional flag" },
         },
       },
@@ -100,7 +101,39 @@ describe("tool router", () => {
 
     liteTool(tool)
     expect(tool.input.required).toEqual(["query"])
-    expect(tool.input.properties).toEqual({ query: { type: "string" } })
+    expect(tool.input.additionalProperties).toBe(false)
+    expect(tool.input.properties).toEqual({ query: { type: "string", minLength: 2 } })
+  })
+
+  test("lite schema removes docs and retains structural unions and patterns", () => {
+    const tool = {
+      description: "A tool with documentation.",
+      input: {
+        type: "object",
+        title: "Tool input",
+        examples: [{ query: "example" }],
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        $comment: "documentation",
+        required: ["query"],
+        properties: {
+          query: {
+            title: "Query",
+            description: "Search query",
+            anyOf: [{ type: "string", pattern: "^[a-z]+$" }, { type: "number" }],
+          },
+        },
+      },
+    }
+
+    liteTool(tool)
+    expect(tool.input.description).toBeUndefined()
+    expect(tool.input.title).toBeUndefined()
+    expect(tool.input.examples).toBeUndefined()
+    expect(tool.input.$schema).toBeUndefined()
+    expect(tool.input.$comment).toBeUndefined()
+    expect(tool.input.properties.query).toEqual({
+      anyOf: [{ type: "string", pattern: "^[a-z]+$" }, { type: "number" }],
+    })
   })
 
   test("cos rejects mismatched dimensions", () => {

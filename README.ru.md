@@ -104,9 +104,14 @@ OpenCode подхватывает `.ts`-файлы оттуда автомати
 | --- | --- | --- |
 | `SKILL_ROUTER_EMBED_URL` | `http://127.0.0.1:5041/v1/embeddings` | OpenAI-совместимый эндпоинт эмбеддингов (HTTP) |
 | `SKILL_ROUTER_EMBED_MODEL` | `Qwen3-Embedding-0.6B` | Имя модели в теле запроса |
-| `SKILL_ROUTER_TOP_K` | `5` | Сколько скиллов сохраняют полное описание |
+| `SKILL_ROUTER_TOP_K` | `5` | Верхняя граница числа скиллов с полным описанием (adaptive keep может вернуть меньше) |
+| `SKILL_ROUTER_HYBRID` | вкл | `0` — ранжировать чистым cosine вместо гибридного cosine+BM25 (A/B) |
+| `SKILL_ROUTER_HYBRID_W_COS` | `0.65` | Вес cosine в гибридном скоре; BM25 забирает остаток |
+| `SKILL_ROUTER_ADAPTIVE_TOPK` | вкл | `0` — всегда оставлять ровно TOP_K описаний вместо адаптивного числа (A/B) |
+| `SKILL_ROUTER_KEEP_RATIO` | `0.8` | Adaptive keep: полное описание остаётся, пока score >= top1 * ratio (всегда 1..TOP_K) |
 | `SKILL_ROUTER_LOG` | `~/.cache/opencode/skill-router/skill-router.log` | Диагностический лог (строка на каждый переписанный шаг) |
 | `SKILL_ROUTER_CACHE` | `~/.cache/opencode/skill-router/cache.json` | Кеш векторов каталога |
+| `SKILL_ROUTER_CACHE_BUST` | не задано | Любое изменённое значение принудительно пересобирает catalog/eval-кеши, если физическая модель за endpoint'ом поменялась без изменения URL и имени |
 | `SKILL_ROUTER_DISABLE` | не задано | Любое непустое значение отключает хук в этом процессе (для A/B) |
 
 Таймауты — константы в файле: запрос `12 с`, каталог `240 с`, пауза после сбоя `120 с`.
